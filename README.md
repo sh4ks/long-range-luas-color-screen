@@ -1,101 +1,152 @@
-<p align="center"><img src="img/header.gif" alt="Platy's Long Range LUAs: telemetry screens for long range FPV. preflt, QFlght and recovr running side by side"></p>
+<p align="center">
+  <img src="img/header_banner.png" alt="Long Range LUAs for TX15 — Fork of Platy's Long Range LUAs for RadioMaster TX15 Max (480x320 RGB Touch, EdgeTX 3.0)">
+</p>
 
-**Use one, or all three.** Each script works on its own, but they're made to run together, well within the radio's Lua CPU and memory limits.
+<p align="center">
+  <strong>🇬🇧 English</strong> &nbsp;|&nbsp; <a href="README_FR.md"><strong>🇫🇷 Lire en Français</strong></a>
+</p>
 
-**All you need:** an ExpressLRS (CRSF) link, telemetry on in Betaflight or INAV (it is by default), and an EdgeTX radio with a 128x64 screen ([compatibility](#compatibility)).
+<p align="center">
+  <em>A color-screen, touchscreen fork of <a href="https://github.com/platy4/platys-long-range-luas">Platy's Long Range LUAs</a>, rebuilt and extended for the <strong>RadioMaster TX15 Max</strong> (480×320 RGB IPS, EdgeTX 3.0+, Lua 5.3) and ExpressLRS 2.4 GHz (tested at 150 Hz with RP4TD &amp; XR4 true-diversity receivers).</em>
+</p>
 
-## The idea
+## Live Demo — All Menus & Features
 
-- **Only what matters.** Each screen shows what you need at that moment of the flight. No menus, no pages, no bloat.
-- **Raw values, no verdicts.** Values are shown as the flight controller sends them. The scripts never guess a cell count or say "ready". You decide.
-- **One flag, everywhere.** The top left corner tells you if telemetry is arriving: `LQ 96` in plain text means it is; `LOST 2m05s`, `NO DATA` or `SAVED 14:32` inverted means it isn't. The last packet always stays on screen.
-- **Light enough to forget.** Measured and optimised to run in the background all the time, so recovr's QR code is there the day you need it, even after the radio was switched off. Lua runs below the mixer in EdgeTX, so the scripts can never delay your sticks.
+<p align="center">
+  <img src="img/demo_tour.gif" alt="Interactive tour of LRLite: PREFLT, Horizon, 3D Speed toggle, 7 AG02 colors, RTH Pop-Up, 30s GPS buffer, Crash QR, and 100% French build">
+</p>
 
-## Preflt: before take-off
+---
 
-Before any long-range flight, check your radio link, batteries and GPS status on one screen.
+## Included in this release: `LRLite` (`EN/` & `FR/`)
 
-![preflt](img/annot_preflt.png)
+Just like Platy's original philosophy, **`LRLite`** stays ultra-light (only 2 files: `main.lua` + `lib_qr.lua`), readable at a glance, and well within EdgeTX's Lua CPU budget. Two full native language builds are included:
 
-![preflt: no data, GPS locking, lost](img/preflt.gif)
+- **`EN/LRLite/`** — **100% English** (`1 PREFLT`, `2 HORIZON`, `3 QR / 30s`)
+- **`FR/LRLite/`** — **100% French** (`1 PREVOL`, `2 HORIZON`, `3 QR / 30s`)
 
-## QFlght and WFlght: in the air
+> **🚧 Coming Soon — Extended Version (In-Flight 2D GPS Track):**
+> A more advanced version featuring a **live 2D GPS flight path display during flight** (plus GPX track export and optional compass) is already in development, but is not yet fully optimized for release. It will be published in a future update once its CPU & SD performance meet the same standards as `LRLite`.
 
-Mostly a rescue screen. If you lose video, you can still watch how RTH is doing, or fly home IFR from it.
+---
 
-![QFlght](img/annot_flight.png)
+## What was adapted from Platy's scripts for the TX15 Max
 
-![QFlght: no data, turning home, lost](img/flight.gif)
+Platy's original scripts (`preflt`, `QFlght`/`WFlght`, `recovr`) were engineered for 128×64 B&W radios. Adapting them to the **RadioMaster TX15 Max (480×320 RGB, EdgeTX 3.0 / Lua 5.3)** required:
 
-**Quad or wing.** The two differ only in where the ground's edge sits: about 30° nose down for a quad's cruise (QFlght), level for a wing (WFlght). Two scripts rather than a setting keeps each as light as possible, and you pick per model.
+- **Single unified touchscreen widget**: All 3 screens combined into one full-screen widget with **left/right swipe**, bottom tab bar, scroll wheel, and `PAGE>`/`PAGE<` support.
+- **High-resolution 480×320 RGB vector PFD**: Full-height horizon (no cluttering compass), 3-triangle Sutherland-Hodgman ground clipping, curved roll arc with precomputed sin/cos tables, and scrolling speed/altitude tapes.
+- **EdgeTX 3.0 Lua 5.3 fixes & anti-`CPU limit` engine**:
+  - Uses EdgeTX 3.0's real `FONT_MASK` enum constants (never combining `+ BOLD` with `SMLSIZE`/`MIDSIZE`/`DBLSIZE`).
+  - Replaces `bit32` / fallback XOR with Lua 5.3's **native `~` bitwise XOR** opcode and **6-phase non-blocking QR encoding** + pre-scaled draw cache (cutting QR peak CPU load by **11×**, completely eliminating `CPU limit` crashes).
+  - Zero per-frame table/closure allocations, 2-level text-width cache, and single-write SD flush.
+- **Betaflight CRSF Roll sign fix**: Horizon roll direction calibrated so banking **left** tilts the horizon **up on the left / down on the right (`\`)** as seen through the FPV camera (`RollInv` option kept in widget settings if another FC needs inversion).
 
-![QFlght vs WFlght](img/horizon.png)
+---
 
-**How fast the horizon moves.** The screens read telemetry every 0.2 s, so 5 fps is the ceiling; the real limit is the ELRS telemetry ratio.
-- On **Std**, a new attitude gets through only every 5 to 8 s.
-- For a live horizon: 500 Hz at 1:8, 250 Hz at 1:4 or 150 Hz at 1:2 (4 to 5 fps). The cost is stick updates: at 1:4, one packet in four is telemetry.
+## Personal additions & custom choices
 
-![QFlght and WFlght refresh per ELRS packet rate and telemetry ratio](img/fps.png)
+On top of Platy's core telemetry logic and QR encoder, this fork adds features tailored for my long-range FPV flights:
 
-<sub>INAV sends baro altitude too (about 15 % slower); without GPS it's about 30 % faster.</sub>
+1. **Calculated 3D Speed (`3D km/h`)**: Computes true 3D airpath speed `√(GSpd² + (VSpd × 3.6)²)` directly from GPS ground speed and vertical speed, stacked cleanly under `GS km/h`. **Tap the speed block to swap** `GS km/h` ↔ `3D km/h` as the primary readout.
+2. **Power & Link visibility**: Added **consumed battery capacity (`mAh`)**, **TX RF power (`mW`)**, and **VTX power (`mW`/`W`)** (auto-detected via `VtxP`/`VTXP`/`VTX` sensor, or tappable manual preset `25mW → 2.5W`).
+3. **Automatic RTH Pop-Up (`RETURN TO HOME`)**: When you flip your RTH / GPS Rescue switch (detected via `FM` telemetry), a 4-second high-contrast pop-up alerts you with live Home Distance, Altitude, Battery, and a tap-to-dismiss button, plus a pulsing `RTH ACTIVE` top badge.
+4. **Eco-CPU 30-Second Rolling GPS Buffer (SD write ONLY on link loss)**:
+   - While flying, the last **30 seconds of GPS positions** (`1 fix/s`, newest overwrites the 30s-old slot) live **100% in RAM** — **zero SD card writes and zero QR calculations during flight**.
+   - The exact moment **radio link is lost** (crash, failsafe, or LiPo unplug), all 30 seconds are flushed to the SD card in a single write (`/LOGS/LR_30S/last30s.csv`, fallback `/LOGS/lr_last30s.csv`), and the Google Maps QR code builds automatically.
+   - Survives radio reboots and lets you step back through the last 30 seconds (`-5s`, `-1s`, `+1s`, `LAST`, or tap the timeline bar) in case the final packet was lost behind terrain.
+5. **7 RadioMaster AG02 CNC Gimbal Color Themes**: Match your TX15 Max's anodized AG02 gimbals in one tap (`GOLD`, `RED`, `BLACK` stealth N&B, `BLUE`, `GREEN`, `PURPLE`, `ORANGE`), saved automatically across reboots.
+6. **No Magnetometer**: Intentionally removed to keep the Horizon PFD clean, full-height, and lightweight.
 
-## Recovr: when there's no hope left
+---
 
-Everything you need for the recovery hike: distance and direction from take-off, altitude relative to take-off, and a QR code of the last GPS fix that opens Google Maps.
+## Screen walkthrough
 
-![recovr](img/annot_recovr.png)
+### 7 RadioMaster AG02 Color Themes
 
-![recovr: no data, flying out, saved after a reboot](img/recovr.gif)
+<p align="center">
+  <img src="img/ag02_themes.png" alt="7 RadioMaster AG02 CNC Gimbal Color Themes: Gold, Red, Black, Blue, Green, Purple, Orange">
+</p>
 
-Built to work when everything else has failed:
-- **Lives in the background.** Open it after the crash: it has been tracking all flight, as long as it's set as one of the model's telemetry screens.
-- **Survives a reboot.** The last fix is saved to the SD card. After the radio is switched off and on, it shows `SAVED` with the time of the save, until the next quad links.
-- **Scans in sunlight.** High error correction QR code, with the raw coordinates right beside it.
+### Page 1 — Pre-Flight (`1 PREFLT` / `1 PREVOL`)
 
-## Install
+Check your ELRS link (`TX mW`, true-diversity `ANT 1` & `ANT 2`, `VTX PWR`, `LQ`, `SNR`), batteries (`Pack V`, `A`, `mAh`, `TX15 Bat`), and GPS (`Sats`, `LAT/LON`, `HOME LOCKED`, `30s` buffer) on one clean dashboard.
 
-![Copy the scripts: plug the radio in by USB, pick USB Storage (SD), copy the .lua files to /SCRIPTS/TELEMETRY/](img/install_1.png)
+<p align="center">
+  <img src="img/screen_preflt.png" alt="Page 1 Pre-Flight dashboard in English and French">
+</p>
 
-![Discover the sensors: Model > Telemetry, aircraft powered and GPS locked, Discover new](img/install_2.png)
+### Page 2 — Artificial Horizon (`2 HORIZON`) & RTH Pop-Up
 
-![Pick the script: Model > Display, set a screen to Script, pick the script; it runs in the background while the model is selected](img/install_3.png)
+Full-height RGB horizon with large `P` / `R` axis badges, curved roll bank arc, `-30°` quad cruise line (toggleable to `0°` wing), `GS` + `3D km/h`, `ALT m`, `TX`/`VTX mW`, `A`/`mAh`, `VSPD` chevrons, Home distance + cardinal bearing, and automatic RTH pop-up.
 
-**Settings** are at the top of each script. The ones you may want to change, both in recovr:
+<p align="center">
+  <img src="img/screen_horizon.png" alt="Page 2 High-Resolution Artificial Horizon and Return To Home pop-up">
+</p>
 
-| Setting | Default | What it does |
-|---|---|---|
-| `OLED` | `true` | `false` on radios with a classic LCD, so the QR's dark modules draw dark |
-| `SAVE_FILE` | `/SCRIPTS/TELEMETRY/recovr.dat` | Where the last fix is saved. `nil` turns saving off |
+### Page 3 — 30-Second Rolling GPS & Crash Recovery QR (`3 QR / 30s`)
 
-## Compatibility
+- **In flight (Eco-CPU)**: Quietly records the last 30 seconds in RAM with zero SD writes and zero QR CPU load (`BUILD QR` button available on demand).
+- **On radio link loss / reboot**: Saves all 30 seconds to SD immediately and automatically generates a high-contrast Google Maps QR code. Step through `-5s`, `-1s`, `+1s`, `LAST`, or tap directly on the 30-slot scrubber.
 
-**ExpressLRS** (CRSF telemetry) with **Betaflight** or **INAV**. **EdgeTX** 2.9 to 2.11 tested (Lua 5.2 and 5.3); 2.12 should behave like 2.11, the 3.0 release candidate is untested. A missing sensor leaves its field blank; the rest of the screen keeps working.
+<p align="center">
+  <img src="img/screen_qr_30s.png" alt="Page 3 Live Eco-CPU 30s ring buffer and Link-Lost Crash Recovery QR Code">
+</p>
 
-Every EdgeTX radio with the 128x64 screen layout should show the scripts pixel for pixel, OLED or LCD (set `OLED = false` in recovr on an LCD).
+---
 
-| Brand | Confirmed working (same chip as the T20 V2) | Should work, untested (older chip, EdgeTX 2.11 max) |
-|---|---|---|
-| Jumper | T20, T20 V2, T-Pro V2, T-Pro S, T14, T12 MAX, Bumblebee | T12, T-Lite, T-Pro (first version) |
-| RadioMaster | Boxer, Zorro, Pocket, TX12 MKII, GX12, MT12 | TX12 (first version), T8 |
-| FrSky | QX7 Access (X7 Access) | QX7, X9 Lite, X9 Lite S, X-Lite, X-Lite S |
-| iFlight | Commando 8 | |
-| HelloRadioSky | V14, V14 LCD | |
-| BETAFPV | NexRadio 14 (EdgeTX 3.0, untested) | LiteRadio 3 Pro |
+## Installation (RadioMaster TX15 Max — EdgeTX 3.0+)
 
-**Not supported:** TBS Tango 2 and Mambo (no EdgeTX build); FrSky X9D, X9D Plus and X9E (212x64 screen).
+### Requirements
+- **RadioMaster TX15 Max** (480×320 IPS touchscreen, EdgeTX 3.0+ / Lua 5.3) — also compatible with other 480×320 / 480×272 EdgeTX 3.0 color radios.
+- **ExpressLRS / CRSF** link with telemetry enabled in Betaflight or INAV (tested at **150 Hz 2.4 GHz** with RadioMaster **RP4TD** & **XR4**).
 
-## Inspirations and optimisations
+### Step-by-step
+1. **Pick your language folder** (`EN/` for 100% English, or `FR/` for 100% French).
+2. **Copy the `LRLite` folder** onto your radio's SD card inside `/WIDGETS/`:
+   - `/WIDGETS/LRLite/main.lua`
+   - `/WIDGETS/LRLite/lib_qr.lua`
+3. **Discover telemetry sensors**: Power your quad with GPS active → on the TX15 Max go to **Model (`MDL`) → Telemetry → Discover new sensors**. Once discovered, sensors are picked up automatically (missing sensors simply show `--`).
+4. **Assign the widget to a Main View**:
+   - Press **TELE** (or long-press the screen → **Configure Screens**).
+   - Pick a **1-zone full layout** (recommended), tap the zone → **Select Widget** → choose **`LRLite`**.
+5. **Enter Full-Screen Touch Mode** *(important for touchscreen controls in EdgeTX)*:
+   - On the normal Main View (when the blue `EdgeTX` top icon is visible), EdgeTX intercepts touch taps.
+   - **Double-tap the widget** (or press **ENTER → Full screen**) to activate full touchscreen mode (swipes, tabs, buttons, color picker, and 30s scrubber all become active).
 
-The scripts grew out of [INAV LuaTelemetry](https://github.com/iNavFlight/LuaTelemetry) (QFlght) and [alufers' EdgeTX GPS QR code](https://github.com/alufers/edgetx-gps-qrcode) (recovr). Both inspired the idea and the code; credit goes to their authors.
+---
 
-Both scripts of each pair ran the same 15-minute flight under real Lua 5.2. CPU is Lua instructions per 50 ms cycle, memory the peak Lua heap; bars to scale.
+## How to switch & control everything
 
-### QFlght vs INAV LuaTelemetry 1.7.5, Pilot (glass cockpit) view
+| Action | Touch (Full-Screen Mode) | Physical Buttons |
+| :--- | :--- | :--- |
+| **Switch pages** | **Swipe Left / Right** anywhere, or tap bottom tabs | `PAGE>` / `PAGE<` or Scroll Wheel |
+| **Change AG02 Color Theme** | Tap the **color badge** in the top bar (any page) or **`AG02: ...`** on Page 1 | — |
+| **Swap `GS km/h` ↔ `3D km/h`** | Tap the Speed box on Page 2 (`HORIZON`) | — |
+| **Switch `QUAD (-30°)` ↔ `WING (0°)`** | Tap **`QUAD`/`WING`** pill on Page 1 or Page 2 | `ENTER` on Page 2 |
+| **Cycle manual VTX power preset** | Tap `VTX PWR` (Page 1) or `TX/VTX` card (Page 2) *(when no VTX sensor)* | — |
+| **Browse last 30s GPS fixes** | Tap `-5s`, `-1s`, `+1s`, `LAST`, or tap directly on the 30-bar timeline | Scroll Wheel on Page 3 (`ENTER` → `LAST`) |
+| **Build QR while still connected** | Tap **`BUILD QR`** on Page 3 *(auto-builds immediately on link loss)* | — |
+| **Dismiss RTH Pop-Up** | Tap **`OK (HIDE)`** *(auto-hides after 4s; tap top `RTH ACTIVE` to re-open)* | — |
+| **Switch Language (`EN` ↔ `FR`)** | Replace `/WIDGETS/LRLite` with the `EN/LRLite` or `FR/LRLite` folder *(or edit `LANG_CODE` on line 19 of `main.lua`)* | — |
 
-![QFlght vs INAV Pilot](img/flight_vs_inav.png)
+---
 
-Not a fair fight: the glass cockpit is a small part of INAV LuaTelemetry, which has several views, a menu, settings, alerts, voice callouts and support for many radios. It still shows how much lighter the bare minimum I use in the air can be.
+## Performance & CPU budget
 
-### recovr vs GPS QR 1.0.0
+EdgeTX enforces a strict **20,000 Lua VM instruction** limit per `refresh()` cycle (`MAX_INSTRUCTIONS`). Every screen of `LRLite` was profiled in a strict EdgeTX 3.0 Lua 5.3 sandbox (`bit32 = nil`, `load = nil`):
 
-![recovr vs GPS QR](img/recovr_vs_gpsqr.png)
+<p align="center">
+  <img src="img/cpu_benchmark.png" alt="EdgeTX 3.0 Lua 5.3 CPU Load Benchmark for LRLite">
+</p>
+
+- **Zero SD card writes during flight** — SD flush only triggers on radio link loss.
+- **Zero QR encoding during live flight** — 6-phase non-blocking QR encoder runs only on link loss, history browsing, or on-demand tap.
+- **Safety**: EdgeTX runs Lua widgets in a lower-priority task than the RC mixer, so sticks and RF link are never delayed.
+
+---
+
+## Credits
+
+- **Original project & algorithms**: [Platy's Long Range LUAs](https://github.com/platy4/platys-long-range-luas) (`preflt`, `QFlght`/`WFlght`, `recovr` — CRSF telemetry conventions, Quad `-30°` horizon concept, and V3 ECC-M QR tables).
+- **Upstream inspirations**: [INAV LuaTelemetry](https://github.com/iNavFlight/LuaTelemetry) & [alufers' EdgeTX GPS QR code](https://github.com/alufers/edgetx-gps-qrcode).
