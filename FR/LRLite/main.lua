@@ -1,15 +1,19 @@
--- LRLite: Ultra-Light Optimized Monochrome Long-Range Suite for RadioMaster TX15 Max
--- 480x320 RGB (Pure Black & White), EdgeTX 3.0+ (Lua 5.3), Zero-Allocation Hot Loop.
+-- LRLite: Universal Ultra-Light Long-Range Suite for EdgeTX Color Touch Radios
+-- Auto-adapts natively to:
+--   - 480x320 : RadioMaster TX15 / TX15 Max / GX15, Jumper T15 / T15 Pro / T15 H7 / T22, Flysky PL18 / ST16
+--   - 480x272 : RadioMaster TX16S / MKII, HelloRadioSky V15 / V16, Jumper T16 / T18, FrSky Horus X10 / X12S
+--   - 800x480 : RadioMaster TX16S MK3 (Native HD cockpit layout & oversized QR)
+-- EdgeTX 2.11+ / 3.0 (Lua 5.3), Zero-Allocation Hot Loop, 7 RadioMaster AG02 Gimbal Color Themes.
 --
--- Optimizations for minimal TX15 Max CPU & RAM load:
---   - Zero per-frame table allocations (pre-allocated ring, polygon & touch buffers)
+-- Optimizations for minimal CPU & RAM load (STM32F4 & STM32H7 safe):
+--   - Zero per-frame table allocations (pre-allocated ring, polygon, layout profiles & touch buffers)
 --   - Precomputed Roll Arc sin/cos tables (zero trig in static arc loop)
 --   - Cached formatted strings & cached text widths (sizeText only called on value change)
 --   - getDateTime() polled once every 5s (not every frame!)
 --   - 5 Hz telemetry sampling (matches ELRS 150Hz @ 1:32) / 1 Hz minimal background loop
 --
--- 3 Swipeable Monochrome Screens:
---   1 PREFLT  : Link RF (TX mW, VTX mW, ANT1/ANT2, LQ, SNR), Power (Pack V, A, mAh, TX15), GPS & 30s Ring
+-- 3 Swipeable Color Screens:
+--   1 PREFLT  : Link RF (TX mW, VTX mW, ANT1/ANT2, LQ, SNR), Power (Pack V, A, mAh, TX Batt), GPS & 30s Ring
 --   2 HORIZON : Full-Height PFD (Scrolling Speed & Alt tapes, GS & 3D km/h, ALT m, TX/VTX mW,
 --               A/mAh, VSpd chevrons, Curved Roll Arc, 3-Triangle Horizon, P/R Axes, RTH Pop-Up)
 --   3 QR / 30s: High-Contrast Google Maps QR Code + 30-Second Rolling GPS History (-0s..-29s)
@@ -31,6 +35,7 @@ local RTH_POP_T  = 400   -- RTH pop-up duration (4 s)
 
 -- Localized standard & LCD functions (minimal VM lookups)
 local floor, abs, sin, cos, sqrt = math.floor, math.abs, math.sin, math.cos, math.sqrt
+local atan2 = math.atan2 or math.atan
 local fmt, byte, sub, match, find, upper =
   string.format, string.byte, string.sub, string.match, string.find, string.upper
 local getValue, getTime, getFieldInfo, getDateTime =
@@ -41,9 +46,135 @@ local drawFCir, drawText, sizeText =
   lcd.drawFilledCircle, lcd.drawText, lcd.sizeText
 
 local DEG2RAD = 0.0174532925
+local STD     = 0 -- EdgeTX standard 16px font flag
+
+-- Precomputed zero-allocation screen layout profiles (480x272 | 480x320 | 800x480)
+local PROF_272 = {
+  id = "272",
+  -- Fonts
+  fSml = SMLSIZE, fBld = BOLD, fMid = MIDSIZE, fDbl = DBLSIZE, fBig = DBLSIZE,
+  fBtn = SMLSIZE, fBtnH = 13, fTop = SMLSIZE, fTab = SMLSIZE,
+  -- Chrome
+  topH = 24, pillY = 2, pillH = 19, topTxtY = 5,
+  lqW = 132, ringX = 146, thX = 224, thW = 52, clkX = 314, fmW = 114,
+  tabH = 26, tabTxtY = 6,
+  -- Page 1: PREFLT (contentH = 222)
+  p1Pad = 8, p1HdrOff = 3, p1HdrH = 17, p1HdrTxt = 2, p1BtnH = 24, p1BtnGap = 3,
+  p1BigOff = 19, p1SubOff = 50,
+  p1A1Off = 69, p1BarOff = 14, p1BarH = 7, p1A2Step = 26, p1VtxStep = 26,
+  p1AmpOff = 70, p1TxOff = 96, p1TxBarOff = 20, p1TxBarH = 9,
+  p1LatOff = 70, p1LonOff = 87, p1HmOff = 109, p1HmH = 18, p1HmTxt = 2,
+  p1FootOff = 15, p1FootLine = 4,
+  -- Page 2: HORIZON (vh = 218)
+  sideW = 88, vPad = 2, pxDeg = 2.3, arcMax = 84, magH = 20,
+  borW = 40, borH = 7, borDrop = 13, borGap = 16, borDot = 9,
+  axisW = 74, axisH = 21, axisTxt = 3, axisPad = 5,
+  qPillW = 53, qPillH = 19,
+  hBoxW = 128, hBoxH = 21, hBoxTxt = 2,
+  topCardH = 34, topLblY = 2, topValY = 15,
+  spH = 44, spOff = 41, spValY = 2, spLblY = 28, spTriM = 10,
+  s3Gap = 4, s3H = 36, s3ValY = 2, s3LblY = 19,
+  botYOff = 35, botSubY = 15, vspdOff = 12, vspdStep = 9,
+  -- Page 3: QR / 30s (contentH = 222)
+  qrScale = 6, qrQuiet = 8, qrPad = 8, qrTop = 4, qrCapOff = 4,
+  p3HdrH = 22, p3HdrTxt = 4, p3CoordGap = 5, p3LonOff = 25, p3Div1 = 21, p3Div2 = 45,
+  p3GridGap = 50, p3ValOff = 13, p3Row2 = 31,
+  p3ScrubH = 19, p3BtnH = 24, p3BtnGap = 5, p3ScrubPad = 4,
+  ramHdrPad = 10, ramHdrTop = 10, ramHdrH = 20, ramHdrTxt = 3,
+  ramCntY = 40, ramCntF = MIDSIZE, ramL1Y = 72, ramL2Y = 92, ramL3Y = 108,
+  ramBtnPad = 18, ramBtnBot = 38, ramBtnH = 28,
+  -- RTH Pop-Up
+  rthW = 344, rthH = 136, rthTitleH = 32, rthSubY = 38, rthMetY = 56, rthMetH = 38,
+  rthOkW = 100, rthOkH = 22, rthBarBot = 24, cornerLen = 12,
+}
+
+local PROF_320 = {
+  id = "320",
+  -- Fonts (exact TX15 Max baseline!)
+  fSml = SMLSIZE, fBld = BOLD, fMid = MIDSIZE, fDbl = DBLSIZE, fBig = DBLSIZE,
+  fBtn = SMLSIZE, fBtnH = 13, fTop = SMLSIZE, fTab = SMLSIZE,
+  -- Chrome
+  topH = 28, pillY = 3, pillH = 21, topTxtY = 6,
+  lqW = 132, ringX = 146, thX = 224, thW = 52, clkX = 314, fmW = 114,
+  tabH = 32, tabTxtY = 9,
+  -- Page 1: PREFLT (contentH = 260)
+  p1Pad = 8, p1HdrOff = 6, p1HdrH = 20, p1HdrTxt = 3, p1BtnH = 28, p1BtnGap = 5,
+  p1BigOff = 26, p1SubOff = 65,
+  p1A1Off = 84, p1BarOff = 15, p1BarH = 9, p1A2Step = 31, p1VtxStep = 29,
+  p1AmpOff = 86, p1TxOff = 114, p1TxBarOff = 24, p1TxBarH = 11,
+  p1LatOff = 86, p1LonOff = 106, p1HmOff = 130, p1HmH = 20, p1HmTxt = 3,
+  p1FootOff = 16, p1FootLine = 5,
+  -- Page 2: HORIZON (vh = 254)
+  sideW = 88, vPad = 3, pxDeg = 2.8, arcMax = 100, magH = 22,
+  borW = 40, borH = 7, borDrop = 13, borGap = 16, borDot = 9,
+  axisW = 74, axisH = 22, axisTxt = 6, axisPad = 5,
+  qPillW = 53, qPillH = 20,
+  hBoxW = 128, hBoxH = 23, hBoxTxt = 3,
+  topCardH = 38, topLblY = 3, topValY = 18,
+  spH = 52, spOff = 48, spValY = 4, spLblY = 34, spTriM = 12,
+  s3Gap = 7, s3H = 42, s3ValY = 3, s3LblY = 23,
+  botYOff = 40, botSubY = 16, vspdOff = 12, vspdStep = 10,
+  -- Page 3: QR / 30s (contentH = 260)
+  qrScale = 7, qrQuiet = 11, qrPad = 8, qrTop = 6, qrCapOff = 5,
+  p3HdrH = 26, p3HdrTxt = 5, p3CoordGap = 8, p3LonOff = 31, p3Div1 = 25, p3Div2 = 54,
+  p3GridGap = 60, p3ValOff = 14, p3Row2 = 36,
+  p3ScrubH = 22, p3BtnH = 28, p3BtnGap = 6, p3ScrubPad = 5,
+  ramHdrPad = 12, ramHdrTop = 14, ramHdrH = 22, ramHdrTxt = 4,
+  ramCntY = 54, ramCntF = DBLSIZE, ramL1Y = 96, ramL2Y = 118, ramL3Y = 136,
+  ramBtnPad = 24, ramBtnBot = 48, ramBtnH = 32,
+  -- RTH Pop-Up
+  rthW = 344, rthH = 146, rthTitleH = 36, rthSubY = 44, rthMetY = 64, rthMetH = 40,
+  rthOkW = 100, rthOkH = 24, rthBarBot = 26, cornerLen = 14,
+}
+
+local PROF_800 = {
+  id = "800",
+  -- Fonts (EXTRA-LARGE native HD cockpit typography for 5" 800x480 TX16S MK3!)
+  fSml = BOLD, fBld = DBLSIZE, fMid = XXLSIZE, fDbl = XXLSIZE, fBig = XXLSIZE,
+  fBtn = MIDSIZE, fBtnH = 22, fTop = MIDSIZE, fTab = MIDSIZE,
+  -- Chrome (topH = 44, tabH = 48 -> contentH = 388)
+  topH = 44, pillY = 4, pillH = 35, topTxtY = 10,
+  lqW = 228, ringX = 248, thX = 368, thW = 102, clkX = 532, fmW = 198,
+  tabH = 48, tabTxtY = 12,
+  -- Page 1: PREFLT (contentH = 388)
+  p1Pad = 12, p1HdrOff = 8, p1HdrH = 34, p1HdrTxt = 5, p1BtnH = 44, p1BtnGap = 6,
+  p1BigOff = 38, p1SubOff = 88,
+  p1A1Off = 114, p1BarOff = 24, p1BarH = 14, p1A2Step = 50, p1VtxStep = 48,
+  p1AmpOff = 116, p1TxOff = 160, p1TxBarOff = 38, p1TxBarH = 16,
+  p1LatOff = 116, p1LonOff = 152, p1HmOff = 194, p1HmH = 34, p1HmTxt = 6,
+  p1FootOff = 26, p1FootLine = 7,
+  -- Page 2: HORIZON (vh = 380, vw = 476)
+  sideW = 162, vPad = 4, pxDeg = 4.3, arcMax = 150, magH = 34,
+  borW = 62, borH = 10, borDrop = 20, borGap = 24, borDot = 13,
+  axisW = 134, axisH = 40, axisTxt = 6, axisPad = 7,
+  qPillW = 94, qPillH = 34,
+  hBoxW = 236, hBoxH = 40, hBoxTxt = 5,
+  topCardH = 60, topLblY = 3, topValY = 23,
+  spH = 88, spOff = 78, spValY = 5, spLblY = 58, spTriM = 18,
+  s3Gap = 8, s3H = 66, s3ValY = 4, s3LblY = 39,
+  botYOff = 58, botSubY = 23, vspdOff = 18, vspdStep = 14,
+  -- Page 3: QR / 30s (contentH = 388 -> 345x345 giant QR!)
+  qrScale = 11, qrQuiet = 13, qrPad = 12, qrTop = 8, qrCapOff = 6,
+  p3HdrH = 38, p3HdrTxt = 7, p3CoordGap = 10, p3LonOff = 48, p3Div1 = 38, p3Div2 = 84,
+  p3GridGap = 92, p3ValOff = 21, p3Row2 = 58,
+  p3ScrubH = 32, p3BtnH = 44, p3BtnGap = 8, p3ScrubPad = 6,
+  ramHdrPad = 16, ramHdrTop = 18, ramHdrH = 36, ramHdrTxt = 6,
+  ramCntY = 82, ramCntF = XXLSIZE, ramL1Y = 148, ramL2Y = 182, ramL3Y = 210,
+  ramBtnPad = 34, ramBtnBot = 66, ramBtnH = 48,
+  -- RTH Pop-Up
+  rthW = 600, rthH = 246, rthTitleH = 56, rthSubY = 66, rthMetY = 100, rthMetH = 72,
+  rthOkW = 190, rthOkH = 40, rthBarBot = 46, cornerLen = 20,
+}
+
+local function pickProfile(W, H)
+  if W >= 700 then return PROF_800 end
+  if H <= 284 then return PROF_272 end
+  return PROF_320
+end
 
 local options = {
   { "QuadMode", BOOL, 1 }, -- 1 = Quad (-30 deg cruise line), 0 = Wing (0 deg)
+  { "HasMag",   BOOL, 0 }, -- 1 = Show Compass Heading Tape (0 = OFF by default)
   { "PitchInv", BOOL, 0 }, -- 1 = Invert pitch axis
   { "RollInv",  BOOL, 0 }, -- 1 = Invert roll axis
 }
@@ -112,7 +243,7 @@ local L = (LANG_CODE == "EN") and {
   gpsHdr    = "GPS LOCK",
   vtxPwr    = "VTX PWR",
   dronePack = "DRONE PACK",
-  txBat     = "TX15 BAT",
+  txBat     = "TX BATT",
   profQuad  = "MODE: QUAD -30",
   profWing  = "MODE: WING 0",
   satsLbl   = "SATELLITES",
@@ -122,6 +253,8 @@ local L = (LANG_CODE == "EN") and {
   ringP0    = "RING 30s: 0/30s",
   btnQuad   = "QUAD (-30)",
   btnWing   = "WING (0)",
+  btnMagOn  = "COMPASS ON",
+  btnMagOff = "COMPASS OFF",
   btnHome   = "SET HOME",
   noAtt     = "NO ATTITUDE",
   pillQuad  = "QUAD",
@@ -171,7 +304,7 @@ local L = (LANG_CODE == "EN") and {
   gpsHdr    = "SIGNAL GPS",
   vtxPwr    = "PUISS VTX",
   dronePack = "BATT DRONE",
-  txBat     = "BAT TX15",
+  txBat     = "BAT RADIO",
   profQuad  = "PROFIL: QUAD -30",
   profWing  = "PROFIL: AILE 0",
   satsLbl   = "SATELLITES",
@@ -181,6 +314,8 @@ local L = (LANG_CODE == "EN") and {
   ringP0    = "MEM 30s: 0/30s",
   btnQuad   = "QUAD (-30)",
   btnWing   = "AILE (0)",
+  btnMagOn  = "BOUSSOLE ON",
+  btnMagOff = "BOUSSOLE OFF",
   btnHome   = "FIXER BASE",
   noAtt     = "ATTENTE ATTITUDE",
   pillQuad  = "QUAD",
@@ -221,6 +356,7 @@ local L = (LANG_CODE == "EN") and {
 
 local PAGE_LABELS = L.tabs
 local VTX_PRESETS = { "--", "25mW", "100mW", "200mW", "400mW", "600mW", "800mW", "1W", "1.6W", "2.5W" }
+local CMP_LBL     = { [0]="N", [30]="3", [60]="6", [90]="E", [120]="12", [150]="15", [180]="S", [210]="21", [240]="24", [270]=L.west, [300]="30", [330]="33" }
 
 -- Memoized 2-level text-width cache (ZERO string concat, eliminates ~40 C++ sizeText() calls/frame!)
 local wCache = {}
@@ -360,12 +496,17 @@ end
 -- ---------------------------------------------------------------------- State & 30s Ring Buffer
 local function create(zone, opts)
   local initTheme = 1
+  local initMag = (opts.HasMag or 0) ~= 0
   local tf = io.open(THEME_CFG, "r")
   if tf then
-    local ts = io.read(tf, 8)
+    local ts = io.read(tf, 16)
     io.close(tf)
-    local ti = tonumber(ts)
-    if ti and ti >= 1 and ti <= #AG02_THEMES then initTheme = floor(ti) end
+    if ts then
+      local ti, tm = match(ts, "^(%d+),?(%d*)")
+      ti = tonumber(ti)
+      if ti and ti >= 1 and ti <= #AG02_THEMES then initTheme = floor(ti) end
+      if tm == "1" then initMag = true elseif tm == "0" then initMag = false end
+    end
   end
   applyTheme(initTheme)
 
@@ -379,13 +520,15 @@ local function create(zone, opts)
     options = opts,
     W = LCD_W or 480,
     H = LCD_H or 320,
+    U = pickProfile(LCD_W or 480, LCD_H or 320),
     page = 2,
     themeIdx = initTheme,
     themeShort = themeLabel(initTheme),
     themeBtn = "AG02: " .. themeLabel(initTheme),
 
     quadMode = (opts.QuadMode or 1) ~= 0,
-    pitchDir = ((opts.PitchInv or 0) ~= 0) and -1 or 1,
+    hasMag   = initMag,
+    pitchDir = ((opts.PitchInv or 0) ~= 0) and 1 or -1,
     rollDir  = ((opts.RollInv or 0) ~= 0) and 1 or -1,
 
     ids = {},
@@ -395,7 +538,7 @@ local function create(zone, opts)
     -- Live telemetry
     LQ = nil, SATS = nil, RXBT = nil, AMP = nil, CAP = nil,
     TPWR = nil, VTXP = nil, vtxPresetIdx = 0, R1 = nil, R2 = nil, SNR = nil, FM = nil, sFM = "--",
-    PITCH = nil, ROLL = nil, SPD = nil, SPD3D = nil, VSPD = nil,
+    PITCH = nil, ROLL = nil, HDG = nil, homeDeg = nil, SPD = nil, SPD3D = nil, VSPD = nil,
     prevAlt = nil, prevAltT = nil, spd3dPrimary = false,
     DALT = nil, rawGAlt = nil, LA = nil, LO = nil,
     HLA = nil, HLO = nil, HA = nil, COSH = nil, CLA = nil, CLO = nil,
@@ -408,7 +551,7 @@ local function create(zone, opts)
       r1 = "--", r2 = "--", snr = "SNR --",
       vlt = "--", amp = "-- A", cap = "-- mAh", txv = "0.0 V",
       sats = "--", lat = "--", lon = "--",
-      pitch = "P --", roll = "R --",
+      pitch = "P --", roll = "R --", hdg = "---",
       spd = "--", spd3d = "--", alt = "--", altU = "m", vspd = "--",
       dist = "-- m", ring = "30s:0", ringP = L.ringP0,
     },
@@ -447,16 +590,20 @@ local function create(zone, opts)
   S.cbNext1   = function() if S.selOff > 0 then S.selOff = S.selOff - 1 end end
   S.cbLast    = function() S.selOff = 0; S.qrManual = false end
   S.cbGenQr   = function() S.qrManual = true end
+  local function saveCfg()
+    local f = io.open(THEME_CFG, "w")
+    if f then io.write(f, tostring(S.themeIdx) .. "," .. (S.hasMag and "1" or "0")); io.close(f) end
+  end
   S.setTheme = function(idx)
     idx = ((floor(idx) - 1) % #AG02_THEMES) + 1
     S.themeIdx = idx
     S.themeShort = themeLabel(idx)
     S.themeBtn = "AG02: " .. S.themeShort
     applyTheme(idx)
-    local f = io.open(THEME_CFG, "w")
-    if f then io.write(f, tostring(idx)); io.close(f) end
+    saveCfg()
   end
   S.cbTheme   = function() S.setTheme(S.themeIdx + 1) end
+  S.cbMag     = function() S.hasMag = not S.hasMag; saveCfg() end
   S.cbRthPop  = function() S.rthPopUntil = getTime() + RTH_POP_T end
   S.cbRthOk   = function() S.rthPopUntil = 0 end
   S.cbScrub   = function(tx)
@@ -481,12 +628,13 @@ local function create(zone, opts)
 
   local function addBtn(x, y, w, h, label, inverted, enabled, cb)
     x, y, w, h = floor(x), floor(y), floor(w), floor(h)
+    local U   = S.U
     local bg  = inverted and KA or (enabled and K2 or K0)
     local bdr = enabled and KA or K3
     local fg  = inverted and K0 or (enabled and KW or K4)
     drawFill(x, y, w, h, bg)
     drawRect(x, y, w, h, bdr)
-    tCenter(x + floor(w * 0.5), y + floor((h - 13) * 0.5), label, SMLSIZE, fg)
+    tCenter(x + floor(w * 0.5), y + floor((h - U.fBtnH) * 0.5), label, U.fBtn, fg)
     if enabled and cb then addArea(x, y, w, h, cb) end
   end
   S.addBtn = addBtn
@@ -645,6 +793,7 @@ local function create(zone, opts)
       ids.F = ids.F or fid("FM"); ids.P = ids.P or fid("Ptch"); ids.R = ids.R or fid("Roll")
       ids.V = ids.V or fid("GSpd"); ids.A = ids.A or fid("Alt"); ids.E = ids.E or fid("GAlt")
       ids.Z = ids.Z or fid("VSpd"); ids.TX = ids.TX or fid("tx-voltage") or "tx-voltage"
+      ids.H = ids.H or fid("Hdg"); ids.Y = ids.Y or fid("Yaw")
       if RTH_SWITCH then ids.RTH = ids.RTH or fid(RTH_SWITCH) or RTH_SWITCH end
     end
 
@@ -883,9 +1032,28 @@ local function create(zone, opts)
         end
       end
 
+      if S.hasMag then
+        local h = ids.H and getValue(ids.H)
+        if type(h) ~= "number" or (h == 0 and ids.Y) then
+          local yv = ids.Y and getValue(ids.Y)
+          if type(yv) == "number" then h = yv * 57.29578 end
+        end
+        if type(h) == "number" then
+          h = h % 360
+          S.HDG = h
+          local hi = floor(h + 0.5) % 360
+          if hi ~= pv.hdg then pv.hdg = hi; st.hdg = fmt("%03d", hi) end
+        end
+      end
+
       if S.LA and S.HLA then
         local d, dx, dy = distMeters(S.LA, S.LO, S.HLA, S.HLO)
         S.distHome = d
+        if S.hasMag and d >= 5 then
+          S.homeDeg = (atan2(-dx, -dy) * 57.29578) % 360
+        else
+          S.homeDeg = nil
+        end
         local di = floor(d + 0.5)
         if di ~= pv.dist then
           pv.dist = di
@@ -910,67 +1078,70 @@ end
 
 -- ---------------------------------------------------------------------- PAGE 1: PREFLT
 local function drawPreflt(S, topY, bottomY)
-  local W, st = S.W, S.str
-  local pad = 8
+  local W, st, U = S.W, S.str, S.U
+  local pad = U.p1Pad
   local colW = floor((W - pad * 2) / 3)
   local x1, x2, x3 = pad, pad + colW, pad + colW * 2
-  local hdrY = topY + 6
-  local btnH = 28
-  local btnY = bottomY - btnH - 5
-  local bodyBot = btnY - 8
+  local hdrY = topY + U.p1HdrOff
+  local btnH = U.p1BtnH
+  local btnY = bottomY - btnH - U.p1BtnGap
+  local bodyBot = btnY - (U.id == "800" and 12 or (U.id == "272" and 5 or 8))
+  local fS, fB, fBig = U.fSml, U.fBld, U.fBig
+  local fHdr = U.id == "800" and MIDSIZE or SMLSIZE
+  local fVal = U.id == "800" and MIDSIZE or SMLSIZE
 
   drawLine(x2 - 3, hdrY, x2 - 3, bodyBot, SOLID, KBDR)
   drawLine(x3 - 3, hdrY, x3 - 3, bodyBot, SOLID, KBDR)
 
   -- Column 1: LINK RF (TX mW, ANT1/ANT2, VTX PWR, LQ/SNR)
   local c1x = x1 + floor((colW - 6) * 0.5)
-  drawFill(x1, hdrY, colW - 8, 20, KA)
-  tCenter(c1x, hdrY + 3, L.rfHdr, SMLSIZE, K0)
+  drawFill(x1, hdrY, colW - 8, U.p1HdrH, KA)
+  tCenter(c1x, hdrY + U.p1HdrTxt, L.rfHdr, fHdr, K0)
 
-  tCenter(c1x, hdrY + 26, st.tpwr, DBLSIZE, KW)
-  tCenter(c1x, hdrY + 65, "mW TX", SMLSIZE, KA2)
+  tCenter(c1x, hdrY + U.p1BigOff, st.tpwr, fBig, KW)
+  tCenter(c1x, hdrY + U.p1SubOff, "mW TX", fS, KA2)
 
-  local yA1 = hdrY + 84
-  tLeft(x1 + 2, yA1, "ANT 1", SMLSIZE, K5)
-  tRight(x1 + colW - 10, yA1, st.r1, SMLSIZE, KW)
+  local yA1 = hdrY + U.p1A1Off
+  tLeft(x1 + 2, yA1, "ANT 1", fS, K5)
+  tRight(x1 + colW - 10, yA1 - (U.id == "800" and 3 or 0), st.r1, fVal, KW)
   local p1 = S.R1 and ((S.R1 + 110) / 80) or 0
   if p1 < 0 then p1 = 0 elseif p1 > 1 then p1 = 1 end
-  drawFastBar(x1 + 2, yA1 + 15, colW - 12, 9, p1)
+  drawFastBar(x1 + 2, yA1 + U.p1BarOff, colW - 12, U.p1BarH, p1)
 
-  local yA2 = yA1 + 31
-  tLeft(x1 + 2, yA2, "ANT 2", SMLSIZE, K5)
-  tRight(x1 + colW - 10, yA2, st.r2, SMLSIZE, KW)
+  local yA2 = yA1 + U.p1A2Step
+  tLeft(x1 + 2, yA2, "ANT 2", fS, K5)
+  tRight(x1 + colW - 10, yA2 - (U.id == "800" and 3 or 0), st.r2, fVal, KW)
   local p2 = S.R2 and ((S.R2 + 110) / 80) or 0
   if p2 < 0 then p2 = 0 elseif p2 > 1 then p2 = 1 end
-  drawFastBar(x1 + 2, yA2 + 15, colW - 12, 9, p2)
+  drawFastBar(x1 + 2, yA2 + U.p1BarOff, colW - 12, U.p1BarH, p2)
 
-  local yVtx = yA2 + 29
-  tLeft(x1 + 2, yVtx, L.vtxPwr, SMLSIZE, K5)
-  tRight(x1 + colW - 10, yVtx, st.vtx, SMLSIZE, KA)
-  S.addArea(x1, yVtx - 2, colW - 8, 18, S.cycleVtxPreset)
+  local yVtx = yA2 + U.p1VtxStep
+  tLeft(x1 + 2, yVtx, L.vtxPwr, fS, K5)
+  tRight(x1 + colW - 10, yVtx - (U.id == "800" and 3 or 0), st.vtx, fVal, KA)
+  S.addArea(x1, yVtx - 2, colW - 8, U.id == "800" and 28 or 18, S.cycleVtxPreset)
 
-  local yF = bodyBot - 16
-  drawLine(x1, yF - 5, x1 + colW - 8, yF - 5, DOTTED, KBDR)
-  tLeft(x1 + 2, yF, S.live and st.lq or "LQ --", SMLSIZE, KA)
-  tRight(x1 + colW - 10, yF, st.snr, SMLSIZE, K5)
+  local yF = bodyBot - U.p1FootOff
+  drawLine(x1, yF - U.p1FootLine, x1 + colW - 8, yF - U.p1FootLine, DOTTED, KBDR)
+  tLeft(x1 + 2, yF, S.live and st.lq or "LQ --", fVal, KA)
+  tRight(x1 + colW - 10, yF, st.snr, fVal, K5)
 
-  -- Column 2: POWER (Pack V, Amps, mAh consumed, TX15 Bat)
+  -- Column 2: POWER (Pack V, Amps, mAh consumed, TX Batt)
   local c2x = x2 + 2 + floor((colW - 6) * 0.5)
-  drawFill(x2 + 2, hdrY, colW - 8, 20, KA)
-  tCenter(c2x, hdrY + 3, L.pwrHdr, SMLSIZE, K0)
+  drawFill(x2 + 2, hdrY, colW - 8, U.p1HdrH, KA)
+  tCenter(c2x, hdrY + U.p1HdrTxt, L.pwrHdr, fHdr, K0)
 
-  tCenter(c2x, hdrY + 26, st.vlt, DBLSIZE, KW)
-  tCenter(c2x, hdrY + 65, L.dronePack, SMLSIZE, KA2)
+  tCenter(c2x, hdrY + U.p1BigOff, st.vlt, fBig, KW)
+  tCenter(c2x, hdrY + U.p1SubOff, L.dronePack, fS, KA2)
 
-  tLeft(x2 + 4, hdrY + 86, st.amp, SMLSIZE, KW)
-  tRight(x2 + colW - 8, hdrY + 86, st.cap, SMLSIZE, KA)
+  tLeft(x2 + 4, hdrY + U.p1AmpOff, st.amp, fVal, KW)
+  tRight(x2 + colW - 8, hdrY + U.p1AmpOff, st.cap, fVal, KA)
 
-  local yTx = hdrY + 114
-  drawLine(x2 + 2, yTx - 8, x2 + colW - 6, yTx - 8, DOTTED, KBDR)
-  tLeft(x2 + 4, yTx, L.txBat, SMLSIZE, K5)
-  tRight(x2 + colW - 8, yTx - 2, st.txv, BOLD, KW)
+  local yTx = hdrY + U.p1TxOff
+  drawLine(x2 + 2, yTx - (U.id == "800" and 10 or 7), x2 + colW - 6, yTx - (U.id == "800" and 10 or 7), DOTTED, KBDR)
+  tLeft(x2 + 4, yTx + (U.id == "800" and 4 or 0), L.txBat, fS, K5)
+  tRight(x2 + colW - 8, yTx - (U.id == "800" and 4 or 2), st.txv, fB, KW)
 
-  local bx, by, bw, bh = x2 + 4, yTx + 24, colW - 12, 11
+  local bx, by, bw, bh = x2 + 4, yTx + U.p1TxBarOff, colW - 12, U.p1TxBarH
   local txPct = (S.bMin and S.bMax and S.bMax > S.bMin) and ((S.txVolt - S.bMin) / (S.bMax - S.bMin)) or 0
   if txPct < 0 then txPct = 0 elseif txPct > 1 then txPct = 1 end
   drawFastBar(bx, by, bw, bh, txPct)
@@ -979,54 +1150,105 @@ local function drawPreflt(S, topY, bottomY)
     drawLine(wx, by - 3, wx, by + bh + 2, SOLID, KW)
   end
 
-  drawLine(x2 + 2, yF - 5, x2 + colW - 6, yF - 5, DOTTED, KBDR)
-  tCenter(c2x, yF, S.quadMode and L.profQuad or L.profWing, SMLSIZE, K5)
+  drawLine(x2 + 2, yF - U.p1FootLine, x2 + colW - 6, yF - U.p1FootLine, DOTTED, KBDR)
+  tCenter(c2x, yF, S.quadMode and L.profQuad or L.profWing, fS, K5)
 
   -- Column 3: GPS & 30s RING
   local c3x = x3 + 2 + floor((colW - 6) * 0.5)
-  drawFill(x3 + 2, hdrY, colW - 6, 20, KA)
-  tCenter(c3x, hdrY + 3, L.gpsHdr, SMLSIZE, K0)
+  drawFill(x3 + 2, hdrY, colW - 6, U.p1HdrH, KA)
+  tCenter(c3x, hdrY + U.p1HdrTxt, L.gpsHdr, fHdr, K0)
 
-  tCenter(c3x, hdrY + 26, st.sats, DBLSIZE, KW)
-  tCenter(c3x, hdrY + 65, L.satsLbl, SMLSIZE, KA2)
+  tCenter(c3x, hdrY + U.p1BigOff, st.sats, fBig, KW)
+  tCenter(c3x, hdrY + U.p1SubOff, L.satsLbl, fS, KA2)
 
-  tLeft(x3 + 4, hdrY + 86, "LAT", SMLSIZE, K5)
-  tRight(x3 + colW - 6, hdrY + 86, st.lat, SMLSIZE, KW)
-  tLeft(x3 + 4, hdrY + 106, "LON", SMLSIZE, K5)
-  tRight(x3 + colW - 6, hdrY + 106, st.lon, SMLSIZE, KW)
+  tLeft(x3 + 4, hdrY + U.p1LatOff + (U.id == "800" and 3 or 0), "LAT", fS, K5)
+  tRight(x3 + colW - 6, hdrY + U.p1LatOff, st.lat, fVal, KW)
+  tLeft(x3 + 4, hdrY + U.p1LonOff + (U.id == "800" and 3 or 0), "LON", fS, K5)
+  tRight(x3 + colW - 6, hdrY + U.p1LonOff, st.lon, fVal, KW)
 
-  local yHm = hdrY + 130
+  local yHm = hdrY + U.p1HmOff
   if S.HLA then
-    drawFill(x3 + 4, yHm, colW - 10, 20, KA)
-    tCenter(c3x, yHm + 3, L.homeOk, SMLSIZE, K0)
+    drawFill(x3 + 4, yHm, colW - 10, U.p1HmH, KA)
+    tCenter(c3x, yHm + U.p1HmTxt, L.homeOk, fHdr, K0)
   else
-    drawRect(x3 + 4, yHm, colW - 10, 20, KBDR)
-    tCenter(c3x, yHm + 3, L.homeWait, SMLSIZE, K5)
+    drawRect(x3 + 4, yHm, colW - 10, U.p1HmH, KBDR)
+    tCenter(c3x, yHm + U.p1HmTxt, L.homeWait, fHdr, K5)
   end
 
-  drawLine(x3 + 2, yF - 5, x3 + colW - 4, yF - 5, DOTTED, KBDR)
-  tCenter(c3x, yF, st.ringP, SMLSIZE, KA)
+  drawLine(x3 + 2, yF - U.p1FootLine, x3 + colW - 4, yF - U.p1FootLine, DOTTED, KBDR)
+  tCenter(c3x, yF, st.ringP, fVal, KA)
 
-  -- Bottom 3 tactile switches: PROFIL | AG02 COLOR | SET HOME
-  local bGap = 6
-  local sw = floor((W - pad * 2 - bGap * 2) / 3)
+  -- Bottom 4 tactile switches: PROFIL | BOUSSOLE | AG02 COLOR | SET HOME
+  local bGap = U.id == "800" and 8 or 5
+  local sw = floor((W - pad * 2 - bGap * 3) / 4)
   S.addBtn(pad, btnY, sw, btnH,
     S.quadMode and L.btnQuad or L.btnWing, false, true, S.cbQuad)
-  S.addBtn(pad + sw + bGap, btnY, sw, btnH,
+  S.addBtn(pad + (sw + bGap), btnY, sw, btnH,
+    S.hasMag and L.btnMagOn or L.btnMagOff, S.hasMag, true, S.cbMag)
+  S.addBtn(pad + (sw + bGap) * 2, btnY, sw, btnH,
     S.themeBtn, true, true, S.cbTheme)
-  S.addBtn(pad + (sw + bGap) * 2, btnY, W - pad - (pad + (sw + bGap) * 2), btnH,
+  S.addBtn(pad + (sw + bGap) * 3, btnY, W - pad - (pad + (sw + bGap) * 3), btnH,
     L.btnHome, false, (S.LA ~= nil and S.LO ~= nil), S.cbSetHome)
 end
 
--- ---------------------------------------------------------------------- PAGE 2: HORIZON (Full-Height Monochrome PFD)
+-- ---------------------------------------------------------------------- PAGE 2: HORIZON (Full-Height PFD)
 local function drawHorizon(S, topY, bottomY)
-  local W, st = S.W, S.str
-  local sideW = 88
-  local vx0, vy0 = sideW, topY + 3
-  local vw, vh = W - sideW * 2, (bottomY - 3) - vy0
-  local vx1, vy1 = vx0 + vw - 1, vy0 + vh - 1
+  local W, st, U = S.W, S.str, S.U
+  local sideW = U.sideW
+  local isHD = (U.id == "800")
+  local fS, fB, fM = U.fSml, U.fBld, U.fMid
+  local fPill = isHD and MIDSIZE or SMLSIZE
+
+  local panelY0 = topY + U.vPad
+  local panelY1 = bottomY - U.vPad - 1
+  local panelH  = panelY1 - panelY0 + 1
+  local magH    = S.hasMag and U.magH or 0
+  local vx0, vy0 = sideW, panelY0 + magH
+  local vw, vh = W - sideW * 2, panelY1 - vy0 + 1
+  local vx1, vy1 = vx0 + vw - 1, panelY1
   local cx, cy = vx0 + floor(vw * 0.5), vy0 + floor(vh * 0.5)
-  local PX_DEG = 2.8
+  local PX_DEG = U.pxDeg
+
+  -- 0. OPTIONAL COMPASS HEADING TAPE (only when HasMag = 1!)
+  if S.hasMag then
+    local ty0 = panelY0
+    drawFill(vx0, ty0, vw, magH, K0)
+    drawRect(vx0, ty0, vw, magH, KBDR)
+    local hdg = S.HDG or 0
+    local pxD = isHD and 3.0 or 2.0
+    local halfDeg = floor((vw * 0.5) / pxD)
+    local startD = floor((hdg - halfDeg) / 15) * 15
+    local endD = hdg + halfDeg + 15
+    local fCmp = isHD and BOLD or SMLSIZE
+    local lblY = ty0 + (isHD and 4 or 2)
+    local tkBot = ty0 + magH - 1
+    local boxW = isHD and 68 or 42
+    local boxX0, boxX1 = cx - floor(boxW * 0.5), cx + floor(boxW * 0.5)
+    for d = startD, endD, 15 do
+      local x = floor(cx + (d - hdg) * pxD + 0.5)
+      if x >= vx0 + 6 and x <= vx1 - 6 then
+        local d360 = d % 360
+        local isMaj = (d360 % 30 == 0)
+        drawLine(x, tkBot - (isMaj and (isHD and 8 or 5) or (isHD and 5 or 3)), x, tkBot, SOLID, isMaj and KW or K4)
+        if isMaj and (x < boxX0 - 8 or x > boxX1 + 8) then
+          local lb = CMP_LBL[d360]
+          if lb then tCenter(x, lblY, lb, fCmp, (d360 % 90 == 0) and KA or K5) end
+        end
+      end
+    end
+    -- Home bearing marker on compass tape
+    if S.homeDeg then
+      local diff = ((S.homeDeg - hdg + 540) % 360) - 180
+      local hx = floor(cx + diff * pxD + 0.5)
+      if hx < vx0 + 7 then hx = vx0 + 7 elseif hx > vx1 - 7 then hx = vx1 - 7 end
+      local hs = isHD and 6 or 4
+      drawTri(hx, tkBot - hs - 1, hx - hs, tkBot - 1, hx + hs, tkBot - 1, KA)
+    end
+    -- Centered live heading readout box
+    drawFill(boxX0, ty0 + 1, boxW, magH - 2, K1)
+    drawRect(boxX0, ty0 + 1, boxW, magH - 2, KA)
+    tCenter(cx, ty0 + (isHD and 5 or 3), st.hdg, isHD and MIDSIZE or SMLSIZE, KW)
+  end
 
   -- 1. CENTRAL HORIZON (3-triangle Sutherland-Hodgman fill)
   drawFill(vx0, vy0, vw, vh, K1)
@@ -1050,7 +1272,10 @@ local function drawHorizon(S, topY, bottomY)
     if ix1 and ix2 then drawThickLine(ix1, iy1, ix2, iy2, KW) end
 
     -- Pitch Ladder (every 15 deg + Quad -30 cruise line — half the calls, cleaner look!)
-    local sx0, sx1, sy0, sy1 = vx0 + 18, vx1 - 18, vy0 + 28, vy1 - 26
+    local mX = isHD and 28 or 18
+    local mTop = isHD and 42 or 26
+    local mBot = isHD and 40 or 24
+    local sx0, sx1, sy0, sy1 = vx0 + mX, vx1 - mX, vy0 + mTop, vy1 - mBot
     for th = -75, 75, 15 do
       if th ~= 0 then
         local v = (pitch - th) * PX_DEG
@@ -1058,7 +1283,7 @@ local function drawHorizon(S, topY, bottomY)
           local px, py = cx + v * sa, cy + v * ca
           local isCruise = (S.quadMode and th == -30)
           local isMaj = (th % 30 == 0)
-          local hw = isCruise and 58 or (isMaj and 38 or 18)
+          local hw = isCruise and (isHD and 92 or 58) or (isMaj and (isHD and 60 or 38) or (isHD and 28 or 18))
           local x1, y1 = px - hw * ca, py + hw * sa
           local x2, y2 = px + hw * ca, py - hw * sa
           if x1 >= sx0 and x1 <= sx1 and x2 >= sx0 and x2 <= sx1
@@ -1069,22 +1294,24 @@ local function drawHorizon(S, topY, bottomY)
               drawLine(ix1, iy1 + 1, ix2, iy2 + 1, DOTTED, KA)
             elseif th > 0 then
               drawLine(ix1, iy1, ix2, iy2, SOLID, KW)
-              local hx, hy = floor(5 * sa + 0.5), floor(5 * ca + 0.5)
+              local hLen = isHD and 8 or 5
+              local hx, hy = floor(hLen * sa + 0.5), floor(hLen * ca + 0.5)
               drawLine(ix1, iy1, ix1 + hx, iy1 + hy, SOLID, KW)
               drawLine(ix2, iy2, ix2 + hx, iy2 + hy, SOLID, KW)
             else
-              local gx, gy = 10 * ca, 10 * sa
+              local gLen = isHD and 16 or 10
+              local gx, gy = gLen * ca, gLen * sa
               drawLine(ix1, iy1, floor(px - gx + 0.5), floor(py + gy + 0.5), SOLID, K5)
               drawLine(floor(px + gx + 0.5), floor(py - gy + 0.5), ix2, iy2, SOLID, K5)
             end
             if isMaj then
               local lbl = th == -60 and "-60" or (th == -30 and "-30" or (th == 30 and "30" or "60"))
               local lc = isCruise and KA or KW
-              local ox = hw + 14
+              local ox = hw + (isHD and 22 or 14)
               local rx, ry = floor(px + ox * ca - 8), floor(py - ox * sa - 7)
-              if rx >= vx0 + 4 and rx <= vx1 - 24 and ry >= sy0 - 4 and ry <= sy1 - 6 then tLeft(rx, ry, lbl, SMLSIZE, lc) end
+              if rx >= vx0 + 4 and rx <= vx1 - 28 and ry >= sy0 - 4 and ry <= sy1 - 6 then tLeft(rx, ry, lbl, fS, lc) end
               local lx, ly = floor(px - ox * ca - 8), floor(py + ox * sa - 7)
-              if lx >= vx0 + 4 and lx <= vx1 - 24 and ly >= sy0 - 4 and ly <= sy1 - 6 then tLeft(lx, ly, lbl, SMLSIZE, lc) end
+              if lx >= vx0 + 4 and lx <= vx1 - 28 and ly >= sy0 - 4 and ly <= sy1 - 6 then tLeft(lx, ly, lbl, fS, lc) end
             end
           end
         end
@@ -1093,7 +1320,7 @@ local function drawHorizon(S, topY, bottomY)
 
     -- Precomputed Curved Roll Arc (ZERO sin/cos calls inside loop!)
     local arcR = floor(vh * 0.43)
-    if arcR > 100 then arcR = 100 end
+    if arcR > U.arcMax then arcR = U.arcMax end
     local pax = floor(cx + arcR * ARC_SIN[1] + 0.5)
     local pay = floor(cy - arcR * ARC_COS[1] + 0.5)
     for i = 2, 13 do
@@ -1102,8 +1329,9 @@ local function drawHorizon(S, topY, bottomY)
       if ay >= vy0 + 2 and pay >= vy0 + 2 then drawLine(pax, pay, ax, ay, SOLID, KBDR) end
       pax, pay = ax, ay
     end
+    local tkMul = isHD and 1.4 or 1.0
     for i = 1, 11 do
-      local r2 = arcR + TICK_LEN[i]
+      local r2 = arcR + floor(TICK_LEN[i] * tkMul + 0.5)
       local ty2 = floor(cy - r2 * TICK_COS[i] + 0.5)
       if ty2 >= vy0 + 2 then
         drawLine(floor(cx + arcR * TICK_SIN[i] + 0.5), floor(cy - arcR * TICK_COS[i] + 0.5),
@@ -1111,156 +1339,174 @@ local function drawHorizon(S, topY, bottomY)
       end
     end
     local topY0 = cy - arcR - 2
-    if topY0 >= vy0 + 6 then drawTri(cx, topY0, cx - 5, topY0 - 6, cx + 5, topY0 - 6, KW) end
+    local triS = isHD and 8 or 5
+    if topY0 >= vy0 + triS + 2 then drawTri(cx, topY0, cx - triS, topY0 - triS - 1, cx + triS, topY0 - triS - 1, KW) end
     local clR = roll > 60 and 60 or (roll < -60 and -60 or roll)
     local rra = -clR * DEG2RAD
+    local ptrIn = isHD and 16 or 11
     drawTri(
       floor(cx + (arcR - 1) * sin(rra) + 0.5), floor(cy - (arcR - 1) * cos(rra) + 0.5),
-      floor(cx + (arcR - 11) * sin(rra - 0.08) + 0.5), floor(cy - (arcR - 11) * cos(rra - 0.08) + 0.5),
-      floor(cx + (arcR - 11) * sin(rra + 0.08) + 0.5), floor(cy - (arcR - 11) * cos(rra + 0.08) + 0.5),
+      floor(cx + (arcR - ptrIn) * sin(rra - 0.08) + 0.5), floor(cy - (arcR - ptrIn) * cos(rra - 0.08) + 0.5),
+      floor(cx + (arcR - ptrIn) * sin(rra + 0.08) + 0.5), floor(cy - (arcR - ptrIn) * cos(rra + 0.08) + 0.5),
       KA)
   else
     drawFill(vx0, cy, vw, vy1 - cy + 1, KGND)
     drawThickLine(vx0, cy, vx1, cy, KW)
-    tCenter(cx, cy - 32, L.noAtt, SMLSIZE, K5)
+    tCenter(cx, cy - (isHD and 44 or 32), L.noAtt, fS, K5)
   end
 
-  -- Fighter-HUD Aircraft Boresight (AG02 accent highlight!)
-  drawFill(cx - 56, cy - 3, 40, 7, K0); drawFill(cx - 23, cy - 3, 7, 13, K0)
-  drawFill(cx - 55, cy - 2, 38, 5, KA2); drawFill(cx - 22, cy + 2, 5, 7, KA2)
-  drawFill(cx + 16, cy - 3, 40, 7, K0); drawFill(cx + 16, cy - 3, 7, 13, K0)
-  drawFill(cx + 17, cy - 2, 38, 5, KA2); drawFill(cx + 17, cy + 2, 5, 7, KA2)
-  drawFill(cx - 4, cy - 4, 9, 9, K0);   drawFill(cx - 2, cy - 2, 5, 5, KA)
+  -- Fighter-HUD Aircraft Boresight (scaled cleanly across 480 & 800!)
+  local bw, bh, bd, bg, bdot = U.borW, U.borH, U.borDrop, U.borGap, U.borDot
+  local bh2 = floor(bh * 0.5)
+  local bdot2 = floor(bdot * 0.5)
+  drawFill(cx - bg - bw, cy - bh2, bw, bh, K0); drawFill(cx - bg - bh, cy - bh2, bh, bd, K0)
+  drawFill(cx - bg - bw + 1, cy - bh2 + 1, bw - 2, bh - 2, KA2); drawFill(cx - bg - bh + 1, cy + bh2 - 1, bh - 2, bd - bh + 1, KA2)
+  drawFill(cx + bg, cy - bh2, bw, bh, K0); drawFill(cx + bg, cy - bh2, bh, bd, K0)
+  drawFill(cx + bg + 1, cy - bh2 + 1, bw - 2, bh - 2, KA2); drawFill(cx + bg + 1, cy + bh2 - 1, bh - 2, bd - bh + 1, KA2)
+  drawFill(cx - bdot2, cy - bdot2, bdot, bdot, K0); drawFill(cx - bdot2 + 2, cy - bdot2 + 2, bdot - 4, bdot - 4, KA)
 
   drawRect(vx0, vy0, vw, vh, KBDR)
-  drawCorners(vx0, vy0, vx1, vy1, 14, KA)
+  drawCorners(vx0, vy0, vx1, vy1, U.cornerLen, KA)
 
   -- Inverted Axis Badges (PITCH & ROLL)
-  drawFill(vx0 + 5, vy0 + 5, 74, 22, KA)
-  tCenter(vx0 + 42, vy0 + 6, st.pitch, BOLD, K0)
-  drawFill(vx1 - 79, vy0 + 5, 74, 22, KA)
-  tCenter(vx1 - 42, vy0 + 6, st.roll, BOLD, K0)
+  local aw, ah, ap = U.axisW, U.axisH, U.axisPad
+  drawFill(vx0 + ap, vy0 + ap, aw, ah, KA)
+  tCenter(vx0 + ap + floor(aw * 0.5), vy0 + U.axisTxt, st.pitch, fB, K0)
+  drawFill(vx1 - ap - aw, vy0 + ap, aw, ah, KA)
+  tCenter(vx1 - ap - floor(aw * 0.5), vy0 + U.axisTxt, st.roll, fB, K0)
 
   -- QUAD/WING Pill
-  S.addBtn(vx1 - 58, vy1 - 24, 53, 20, S.quadMode and L.pillQuad or L.pillWing, false, true, S.cbQuad)
+  S.addBtn(vx1 - U.qPillW - ap, vy1 - U.qPillH - 4, U.qPillW, U.qPillH, S.quadMode and L.pillQuad or L.pillWing, false, true, S.cbQuad)
 
   -- Home Distance + Bearing Pill
-  local hBoxW = 128
-  local hBoxX, hBoxY = cx - floor(hBoxW * 0.5), vy1 - 26
-  drawFill(hBoxX, hBoxY, hBoxW, 23, K0)
-  drawRect(hBoxX, hBoxY, hBoxW, 23, S.HLA and KA or K4)
-  tCenter(cx, hBoxY + 3, st.dist, BOLD, S.HLA and KW or K4)
+  local hBoxW, hBoxH = U.hBoxW, U.hBoxH
+  local hBoxX, hBoxY = cx - floor(hBoxW * 0.5), vy1 - hBoxH - 3
+  drawFill(hBoxX, hBoxY, hBoxW, hBoxH, K0)
+  drawRect(hBoxX, hBoxY, hBoxW, hBoxH, S.HLA and KA or K4)
+  tCenter(cx, hBoxY + U.hBoxTxt, st.dist, fB, S.HLA and KW or K4)
 
   -- 2. LEFT PANEL: PACK, SCROLLING SPEED TAPE + GS/3D km/h, AMPS & mAh
-  drawFill(0, vy0, vx0, vh, K0)
+  local pCy = panelY0 + floor(panelH * 0.5)
+  drawFill(0, panelY0, vx0, panelH, K0)
   local mainVal = S.spd3dPrimary and S.SPD3D or S.SPD
   local tapeSpd = mainVal or 0
   local baseTick = floor(tapeSpd / 10) * 10
-  local spY, spH = cy - 48, 52
+  local spY, spH = pCy - U.spOff, U.spH
   local spTipY = spY + floor(spH * 0.5)
+  local spScale = isHD and 3.0 or 2.0
+  local tLen = isHD and 12 or 8
+  local tMinY, tMaxY = panelY0 + U.topCardH + 6, panelY1 - U.botYOff - 6
   for tv = baseTick - 40, baseTick + 40, 10 do
     if tv >= 0 then
-      local ty = floor(spTipY - (tv - tapeSpd) * 2.0 + 0.5)
-      if ty >= vy0 + 44 and ty <= vy1 - 46 then
-        drawLine(sideW - 8, ty, sideW - 1, ty, SOLID, (tv % 20 == 0) and KA2 or K3)
+      local ty = floor(spTipY - (tv - tapeSpd) * spScale + 0.5)
+      if ty >= tMinY and ty <= tMaxY then
+        drawLine(sideW - tLen, ty, sideW - 1, ty, SOLID, (tv % 20 == 0) and KA2 or K3)
       end
     end
   end
 
-  drawFill(3, vy0 + 2, sideW - 7, 38, K1)
-  drawLine(3, vy0 + 40, sideW - 5, vy0 + 40, SOLID, KBDR)
-  tCenter(floor(sideW * 0.5), vy0 + 3, L.packLbl, SMLSIZE, K5)
-  tCenter(floor(sideW * 0.5), vy0 + 18, st.vlt, BOLD, KW)
+  local tcH = U.topCardH
+  drawFill(3, panelY0 + 2, sideW - 7, tcH, K1)
+  drawLine(3, panelY0 + tcH + 2, sideW - 5, panelY0 + tcH + 2, SOLID, KBDR)
+  tCenter(floor(sideW * 0.5), panelY0 + U.topLblY, L.packLbl, fS, K5)
+  tCenter(floor(sideW * 0.5), panelY0 + U.topValY, st.vlt, fB, KW)
 
   -- Inverted Speed Chevron (tap to swap GS <-> 3D!)
-  drawFill(2, spY, sideW - 12, spH, KA)
-  drawTri(sideW - 10, spY + 12, sideW - 10, spY + spH - 12, sideW, spTipY, KA)
-  tCenter(floor((sideW - 10) * 0.5) + 1, spY + 4, S.spd3dPrimary and st.spd3d or st.spd, MIDSIZE, K0)
-  tCenter(floor((sideW - 10) * 0.5) + 1, spY + 34, S.spd3dPrimary and "3D km/h" or L.gsLbl, SMLSIZE, K0)
+  local triW = isHD and 14 or 10
+  drawFill(2, spY, sideW - triW - 2, spH, KA)
+  drawTri(sideW - triW, spY + U.spTriM, sideW - triW, spY + spH - U.spTriM, sideW, spTipY, KA)
+  local spCx = floor((sideW - triW) * 0.5) + 1
+  tCenter(spCx, spY + U.spValY, S.spd3dPrimary and st.spd3d or st.spd, fM, K0)
+  tCenter(spCx, spY + U.spLblY, S.spd3dPrimary and "3D km/h" or L.gsLbl, fPill, K0)
 
-  local s3Y, s3H = spY + spH + 7, 42
-  drawFill(3, s3Y, sideW - 13, s3H, K1)
-  drawRect(3, s3Y, sideW - 13, s3H, KA)
-  tCenter(floor((sideW - 10) * 0.5) + 1, s3Y + 3, S.spd3dPrimary and st.spd or st.spd3d, BOLD, KW)
-  tCenter(floor((sideW - 10) * 0.5) + 1, s3Y + 23, S.spd3dPrimary and L.gsLbl or "3D km/h", SMLSIZE, KA2)
-  S.addArea(2, spY, sideW - 4, spH + s3H + 7, S.cbSwapSpd)
+  local s3Y, s3H = spY + spH + U.s3Gap, U.s3H
+  drawFill(3, s3Y, sideW - triW - 3, s3H, K1)
+  drawRect(3, s3Y, sideW - triW - 3, s3H, KA)
+  tCenter(spCx, s3Y + U.s3ValY, S.spd3dPrimary and st.spd or st.spd3d, fB, KW)
+  tCenter(spCx, s3Y + U.s3LblY, S.spd3dPrimary and L.gsLbl or "3D km/h", fS, KA2)
+  S.addArea(2, spY, sideW - 4, spH + s3H + U.s3Gap, S.cbSwapSpd)
 
   -- Current & Consumed mAh (bottom left)
-  local bLY = vy1 - 40
+  local bLY = vy1 - U.botYOff
   drawLine(3, bLY - 4, sideW - 5, bLY - 4, SOLID, KBDR)
-  tCenter(floor(sideW * 0.5), bLY, st.amp, SMLSIZE, KW)
-  tCenter(floor(sideW * 0.5), bLY + 18, st.cap, SMLSIZE, KA2)
+  tCenter(floor(sideW * 0.5), bLY, st.amp, fPill, KW)
+  tCenter(floor(sideW * 0.5), bLY + U.botSubY + 1, st.cap, fPill, KA2)
 
   -- 3. RIGHT PANEL: SATS, SCROLLING ALT TAPE + ALT m, TX/VTX mW, VSPD CHEVRONS
   local rx0 = vx1 + 1
-  local rPanelW = W - rx0 - 12
+  local rPanelW = W - rx0 - U.vspdOff
   local rCx = rx0 + floor(rPanelW * 0.5) + 2
-  drawFill(rx0, vy0, W - rx0, vh, K0)
+  drawFill(rx0, panelY0, W - rx0, panelH, K0)
 
   local altY, altH = spY, spH
   local altTipY = altY + floor(altH * 0.5)
   local curAlt = S.DALT or 0
   local baseAlt = floor(curAlt / 20) * 20
+  local altScale = isHD and 1.8 or 1.2
   for av = baseAlt - 80, baseAlt + 80, 20 do
-    local ay = floor(altTipY - (av - curAlt) * 1.2 + 0.5)
-    if ay >= vy0 + 44 and ay <= vy1 - 46 then
-      drawLine(rx0, ay, rx0 + 7, ay, SOLID, (av % 40 == 0) and KA2 or K3)
+    local ay = floor(altTipY - (av - curAlt) * altScale + 0.5)
+    if ay >= tMinY and ay <= tMaxY then
+      drawLine(rx0, ay, rx0 + tLen - 1, ay, SOLID, (av % 40 == 0) and KA2 or K3)
     end
   end
 
-  drawFill(rx0 + 4, vy0 + 2, rPanelW - 5, 38, K1)
-  drawLine(rx0 + 4, vy0 + 40, rx0 + rPanelW - 1, vy0 + 40, SOLID, KBDR)
-  tCenter(rCx, vy0 + 3, "SATS", SMLSIZE, K5)
-  tCenter(rCx, vy0 + 18, st.sats, BOLD, KW)
+  drawFill(rx0 + 4, panelY0 + 2, rPanelW - 5, tcH, K1)
+  drawLine(rx0 + 4, panelY0 + tcH + 2, rx0 + rPanelW - 1, panelY0 + tcH + 2, SOLID, KBDR)
+  tCenter(rCx, panelY0 + U.topLblY, "SATS", fS, K5)
+  tCenter(rCx, panelY0 + U.topValY, st.sats, fB, KW)
 
   -- Inverted Altitude Chevron ("ALT m" / "ALT km")
-  drawFill(rx0 + 10, altY, rPanelW - 11, altH, KA)
-  drawTri(rx0 + 10, altY + 12, rx0 + 10, altY + altH - 12, rx0, altTipY, KA)
-  tCenter(rCx + 3, altY + 4, st.alt, MIDSIZE, K0)
-  tCenter(rCx + 3, altY + 34, st.altU == "km" and "ALT km" or "ALT m", SMLSIZE, K0)
+  drawFill(rx0 + triW, altY, rPanelW - triW - 1, altH, KA)
+  drawTri(rx0 + triW, altY + U.spTriM, rx0 + triW, altY + altH - U.spTriM, rx0, altTipY, KA)
+  local altCx = rx0 + triW + floor((rPanelW - triW - 1) * 0.5)
+  tCenter(altCx, altY + U.spValY, st.alt, fM, K0)
+  tCenter(altCx, altY + U.spLblY, st.altU == "km" and "ALT km" or "ALT m", fPill, K0)
 
   -- Symmetrical TX / VTX Power Card right below ALT (tap to cycle VTX preset if no sensor)
   drawFill(rx0 + 4, s3Y, rPanelW - 5, s3H, K1)
   drawRect(rx0 + 4, s3Y, rPanelW - 5, s3H, KBDR)
-  tCenter(rCx + 1, s3Y + 4, st.txLbl, SMLSIZE, KW)
-  tCenter(rCx + 1, s3Y + 22, "VTX " .. st.vtx, SMLSIZE, KA2)
+  tCenter(rCx + 1, s3Y + U.s3ValY + (isHD and 3 or 1), st.txLbl, fPill, KW)
+  tCenter(rCx + 1, s3Y + U.s3LblY + (isHD and -3 or -1), "VTX " .. st.vtx, fPill, KA2)
   S.addArea(rx0 + 4, s3Y, rPanelW - 5, s3H, S.cycleVtxPreset)
 
-  local bRY = vy1 - 40
+  local bRY = vy1 - U.botYOff
   drawLine(rx0 + 4, bRY - 4, rx0 + rPanelW - 1, bRY - 4, SOLID, KBDR)
-  tCenter(rCx, bRY, L.vspdLbl, SMLSIZE, K5)
-  tCenter(rCx, bRY + 16, st.vspd, BOLD, KW)
+  tCenter(rCx, bRY, L.vspdLbl, fS, K5)
+  tCenter(rCx, bRY + U.botSubY, st.vspd, fB, KW)
 
   -- VSpd Chevrons
-  local vx, vMid = W - 6, cy
-  drawLine(W - 11, vMid, W - 1, vMid, SOLID, KA)
+  local vx, vMid = W - floor(U.vspdOff * 0.5), pCy
+  local cw = isHD and 6 or 4
+  drawLine(W - U.vspdOff + 1, vMid, W - 1, vMid, SOLID, KA)
   if S.VSPD and abs(S.VSPD) >= 0.2 then
     local mag = abs(S.VSPD)
-    local len = floor((mag >= 10 and 1 or sqrt(mag / 10)) * floor(vh * 0.44) + 0.5)
+    local len = floor((mag >= 10 and 1 or sqrt(mag / 10)) * floor(panelH * 0.44) + 0.5)
     local sg = S.VSPD > 0 and -1 or 1
-    local k = 8
+    local k = U.vspdStep - 2
     while k <= len do
       local y = vMid + sg * k
       if sg < 0 then
-        drawTri(vx, y - 3, vx - 4, y + 2, vx + 4, y + 2, KA)
+        drawTri(vx, y - 3, vx - cw, y + 2, vx + cw, y + 2, KA)
       else
-        drawLine(vx - 4, y - 2, vx, y + 2, SOLID, KA2)
-        drawLine(vx + 4, y - 2, vx, y + 2, SOLID, KA2)
+        drawLine(vx - cw, y - 2, vx, y + 2, SOLID, KA2)
+        drawLine(vx + cw, y - 2, vx, y + 2, SOLID, KA2)
       end
-      k = k + 10
+      k = k + U.vspdStep
     end
   end
 end
 
 -- ---------------------------------------------------------------------- PAGE 3: QR / 30s
 local function drawRecovr(S, topY, bottomY)
-  local W = S.W
-  local contentH = bottomY - topY
-  local scale = contentH >= 242 and 7 or 6
-  local quiet = contentH >= 242 and 11 or 8
+  local W, U = S.W, S.U
+  local scale = U.qrScale
+  local quiet = U.qrQuiet
   local qrTotal = 29 * scale + quiet * 2
-  local qrX, qrY = W - qrTotal - 8, topY + 6
-  local leftX, leftW = 8, qrX - 16
+  local qrX, qrY = W - qrTotal - U.qrPad, topY + U.qrTop
+  local leftX, leftW = U.qrPad, qrX - U.qrPad * 2
+  local isHD = (U.id == "800")
+  local fS, fB = U.fSml, U.fBld
+  local fHdr = isHD and MIDSIZE or SMLSIZE
 
   if S.rCount > 0 then
     if S.selOff < 0 then S.selOff = 0 elseif S.selOff >= S.rCount then S.selOff = S.rCount - 1 end
@@ -1304,75 +1550,75 @@ local function drawRecovr(S, topY, bottomY)
 
   if wantQr and S.qrCache then
     qrLib.draw(S.qrCache, qrX, qrY, scale, quiet, K0, KW)
-    drawCorners(qrX - 3, qrY - 3, qrX + qrTotal + 2, qrY + qrTotal + 2, 12, KA)
-    local capY = qrY + qrTotal + 5
-    if capY + 13 <= bottomY then
+    drawCorners(qrX - 3, qrY - 3, qrX + qrTotal + 2, qrY + qrTotal + 2, U.cornerLen, KA)
+    local capY = qrY + qrTotal + U.qrCapOff
+    if capY + (isHD and 16 or 12) <= bottomY then
       tCenter(qrX + floor(qrTotal * 0.5), capY,
         qrBusy and L.qrUpd or
         (S.selOff == 0 and (S.live and L.qrLive or L.qrLast)
-          or fmt(L.qrAgo, S.selOff)), SMLSIZE, KA)
+          or fmt(L.qrAgo, S.selOff)), fHdr, KA)
     end
   elseif pt and not wantQr then
     -- LIVE mode: save CPU! Quietly record 30s rolling GPS ring & offer on-demand QR button
     drawFill(qrX, qrY, qrTotal, qrTotal, K1)
-    drawCorners(qrX, qrY, qrX + qrTotal - 1, qrY + qrTotal - 1, 14, KA)
+    drawCorners(qrX, qrY, qrX + qrTotal - 1, qrY + qrTotal - 1, U.cornerLen, KA)
     local qCx = qrX + floor(qrTotal * 0.5)
-    drawFill(qrX + 12, qrY + 14, qrTotal - 24, 22, KA)
-    tCenter(qCx, qrY + 18, L.ringAct, SMLSIZE, K0)
-    tCenter(qCx, qrY + 54, fmt("%d / %ds", S.rCount, RING_SEC), DBLSIZE, KW)
-    tCenter(qCx, qrY + 96, L.ramInfo, SMLSIZE, KA2)
-    tCenter(qCx, qrY + 118, L.sdInfo, SMLSIZE, KW)
-    tCenter(qCx, qrY + 136, L.lossInfo, SMLSIZE, K4)
-    S.addBtn(qrX + 24, qrY + qrTotal - 48, qrTotal - 48, 32, L.btnGenQr, true, true, S.cbGenQr)
+    drawFill(qrX + U.ramHdrPad, qrY + U.ramHdrTop, qrTotal - U.ramHdrPad * 2, U.ramHdrH, KA)
+    tCenter(qCx, qrY + U.ramHdrTop + U.ramHdrTxt, L.ringAct, fHdr, K0)
+    tCenter(qCx, qrY + U.ramCntY, fmt("%d / %ds", S.rCount, RING_SEC), U.ramCntF, KW)
+    tCenter(qCx, qrY + U.ramL1Y, L.ramInfo, fHdr, KA2)
+    tCenter(qCx, qrY + U.ramL2Y, L.sdInfo, fS, KW)
+    tCenter(qCx, qrY + U.ramL3Y, L.lossInfo, fS, K4)
+    S.addBtn(qrX + U.ramBtnPad, qrY + qrTotal - U.ramBtnBot, qrTotal - U.ramBtnPad * 2, U.ramBtnH, L.btnGenQr, true, true, S.cbGenQr)
   else
     drawFill(qrX, qrY, qrTotal, qrTotal, K1)
-    drawCorners(qrX, qrY, qrX + qrTotal - 1, qrY + qrTotal - 1, 14, KBDR)
+    drawCorners(qrX, qrY, qrX + qrTotal - 1, qrY + qrTotal - 1, U.cornerLen, KBDR)
     local qCx, qCy = qrX + floor(qrTotal * 0.5), qrY + floor(qrTotal * 0.5)
     if qrBusy then
-      tCenter(qCx, qCy - 10, L.qrBuild, BOLD, KA)
+      tCenter(qCx, qCy - 10, L.qrBuild, fB, KA)
     else
-      tCenter(qCx, qCy - 18, L.noFix, BOLD, KA)
-      tCenter(qCx, qCy + 10, S.live and L.waitSat or L.waitTel, SMLSIZE, K5)
+      tCenter(qCx, qCy - (isHD and 24 or 18), L.noFix, fB, KA)
+      tCenter(qCx, qCy + (isHD and 14 or 10), S.live and L.waitSat or L.waitTel, fS, K5)
     end
   end
 
-  local hdrY, hdrH = topY + 6, 26
+  local hdrY, hdrH = topY + U.qrTop, U.p3HdrH
   if pt then
     local isLast = (S.selOff == 0)
     drawFill(leftX, hdrY, leftW, hdrH, isLast and KA or K2)
     if not isLast then drawRect(leftX, hdrY, leftW, hdrH, KA) end
     local fg = isLast and K0 or KW
     local lbl = isLast and (S.live and L.lastLive or L.lastZero) or fmt("-%ds (#%d/%d)", S.selOff, S.selOff + 1, S.rCount)
-    tLeft(leftX + 6, hdrY + 5, lbl, SMLSIZE, fg)
-    tRight(leftX + leftW - 6, hdrY + 5, pt.hms, SMLSIZE, fg)
+    tLeft(leftX + (isHD and 10 or 6), hdrY + U.p3HdrTxt, lbl, fHdr, fg)
+    tRight(leftX + leftW - (isHD and 10 or 6), hdrY + U.p3HdrTxt, pt.hms, fHdr, fg)
   else
     drawRect(leftX, hdrY, leftW, hdrH, KBDR)
-    tCenter(leftX + floor(leftW * 0.5), hdrY + 5, L.ringEmpty, SMLSIZE, K5)
+    tCenter(leftX + floor(leftW * 0.5), hdrY + U.p3HdrTxt, L.ringEmpty, fHdr, K5)
   end
 
-  local cY = hdrY + hdrH + 8
-  tLeft(leftX + 2, cY + 3, "LAT", SMLSIZE, K5)
-  tRight(leftX + leftW - 2, cY, pt and S.p3Lat or "--", BOLD, KW)
-  drawLine(leftX, cY + 25, leftX + leftW, cY + 25, DOTTED, K3)
-  tLeft(leftX + 2, cY + 31, "LON", SMLSIZE, K5)
-  tRight(leftX + leftW - 2, cY + 28, pt and S.p3Lon or "--", BOLD, KW)
-  drawLine(leftX, cY + 54, leftX + leftW, cY + 54, SOLID, K3)
+  local cY = hdrY + hdrH + U.p3CoordGap
+  tLeft(leftX + 2, cY + (isHD and 5 or 3), "LAT", fS, K5)
+  tRight(leftX + leftW - 2, cY, pt and S.p3Lat or "--", fB, KW)
+  drawLine(leftX, cY + U.p3Div1, leftX + leftW, cY + U.p3Div1, DOTTED, K3)
+  tLeft(leftX + 2, cY + U.p3LonOff, "LON", fS, K5)
+  tRight(leftX + leftW - 2, cY + U.p3LonOff - (isHD and 5 or 3), pt and S.p3Lon or "--", fB, KW)
+  drawLine(leftX, cY + U.p3Div2, leftX + leftW, cY + U.p3Div2, SOLID, K3)
 
-  local gY, halfW = cY + 60, floor(leftW * 0.5)
-  tLeft(leftX + 2, gY, L.distHome, SMLSIZE, K5)
-  tLeft(leftX + 2, gY + 14, pt and S.p3Dist or "--", SMLSIZE, KW)
-  tLeft(leftX + halfW + 4, gY, L.altRel, SMLSIZE, K5)
-  tLeft(leftX + halfW + 4, gY + 14, pt and S.p3Alt or "--", SMLSIZE, KW)
+  local gY, halfW = cY + U.p3GridGap, floor(leftW * 0.5)
+  tLeft(leftX + 2, gY, L.distHome, fS, K5)
+  tLeft(leftX + 2, gY + U.p3ValOff, pt and S.p3Dist or "--", fHdr, KW)
+  tLeft(leftX + halfW + 4, gY, L.altRel, fS, K5)
+  tLeft(leftX + halfW + 4, gY + U.p3ValOff, pt and S.p3Alt or "--", fHdr, KW)
 
-  tLeft(leftX + 2, gY + 36, L.gpsSpd, SMLSIZE, K5)
-  tLeft(leftX + 2, gY + 50, pt and S.p3Gps or "--", SMLSIZE, KW)
-  tLeft(leftX + halfW + 4, gY + 36, L.lnkPack, SMLSIZE, K5)
-  tLeft(leftX + halfW + 4, gY + 50, pt and S.p3Lnk or "--", SMLSIZE, KW)
+  tLeft(leftX + 2, gY + U.p3Row2, L.gpsSpd, fS, K5)
+  tLeft(leftX + 2, gY + U.p3Row2 + U.p3ValOff, pt and S.p3Gps or "--", fHdr, KW)
+  tLeft(leftX + halfW + 4, gY + U.p3Row2, L.lnkPack, fS, K5)
+  tLeft(leftX + halfW + 4, gY + U.p3Row2 + U.p3ValOff, pt and S.p3Lnk or "--", fHdr, KW)
 
-  local scrubH, btnH = 22, 28
-  local scrubY = bottomY - scrubH - 5
-  local btnY = scrubY - btnH - 6
-  local bGap = 4
+  local scrubH, btnH = U.p3ScrubH, U.p3BtnH
+  local scrubY = bottomY - scrubH - U.p3ScrubPad
+  local btnY = scrubY - btnH - U.p3BtnGap
+  local bGap = isHD and 8 or 4
   local bw = floor((leftW - bGap * 3) / 4)
   local canOld = S.rCount > 1 and S.selOff < S.rCount - 1
   local canNew = S.rCount > 1 and S.selOff > 0
@@ -1385,7 +1631,7 @@ local function drawRecovr(S, topY, bottomY)
   drawFill(leftX, scrubY, leftW, scrubH, K1)
   drawRect(leftX, scrubY, leftW, scrubH, K4)
   if S.rCount > 0 then
-    local ix, iw = leftX + 4, leftW - 8
+    local ix, iw = leftX + (isHD and 6 or 4), leftW - (isHD and 12 or 8)
     S.p3Ix, S.p3Iw = ix, iw
     local step = iw / RING_SEC
     local sw = floor(step) - 1
@@ -1398,14 +1644,16 @@ local function drawRecovr(S, topY, bottomY)
     end
     S.addArea(leftX, scrubY, leftW, scrubH, S.cbScrub)
   else
-    tCenter(leftX + floor(leftW * 0.5), scrubY + 4, L.scrubHint, SMLSIZE, K4)
+    tCenter(leftX + floor(leftW * 0.5), scrubY + floor((scrubH - (isHD and 16 or 13)) * 0.5), L.scrubHint, fS, K4)
   end
 end
 
 -- ---------------------------------------------------------------------- Chrome & RTH Pop-Up
 local function drawTopBar(S, t)
-  local W, st = S.W, S.str
-  local barH = 28
+  local W, st, U = S.W, S.str, S.U
+  local barH = U.topH
+  local isHD = (U.id == "800")
+  local fTop = U.fTop
   drawFill(0, 0, W, barH, K0)
   drawLine(0, barH - 1, W, barH - 1, SOLID, KBDR)
 
@@ -1415,42 +1663,45 @@ local function drawTopBar(S, t)
   elseif S.saved then inv, stTxt = true, L.saved .. S.saved
   else inv, stTxt = false, L.noData end
 
-  drawFill(6, 3, 132, 21, inv and KA or K1)
-  drawRect(6, 3, 132, 21, KA)
-  if S.live then drawFCir(16, 13, 3, KA) end
-  tCenter(75, 6, stTxt, SMLSIZE, inv and K0 or KW)
+  local lqX = isHD and 10 or 6
+  drawFill(lqX, U.pillY, U.lqW, U.pillH, inv and KA or K1)
+  drawRect(lqX, U.pillY, U.lqW, U.pillH, KA)
+  if S.live then drawFCir(lqX + (isHD and 16 or 10), floor(barH * 0.5) - 1, isHD and 5 or 3, KA) end
+  tCenter(lqX + floor(U.lqW * 0.5) + (isHD and 6 or 3), U.topTxtY, stTxt, fTop, inv and K0 or KW)
 
-  tLeft(146, 6, st.ring, SMLSIZE, K5)
+  tLeft(U.ringX, U.topTxtY, st.ring, fTop, K5)
 
   -- Tappable AG02 Gimbal Color Pill (GOLD / RED / BLK / BLUE / GRN / PURP / ORG)
-  local thX, thW = 224, 52
-  drawFill(thX, 3, thW, 21, KAD)
-  drawRect(thX, 3, thW, 21, KA)
-  tCenter(thX + floor(thW * 0.5), 6, S.themeShort, SMLSIZE, KA)
+  local thX, thW = U.thX, U.thW
+  drawFill(thX, U.pillY, thW, U.pillH, KAD)
+  drawRect(thX, U.pillY, thW, U.pillH, KA)
+  tCenter(thX + floor(thW * 0.5), U.topTxtY, S.themeShort, fTop, KA)
   S.addArea(thX, 0, thW, barH, S.cbTheme)
 
-  tCenter(314, 6, S.sClk, SMLSIZE, KW)
+  tCenter(U.clkX, U.topTxtY, S.sClk, fTop, KW)
 
-  local fmW, fmX = 114, W - 120
+  local fmW = U.fmW
+  local fmX = W - fmW - (isHD and 10 or 6)
   local fmTxt = S.sFM or "--"
   local fmInv = false
   if S.rthActive then fmInv = (floor(t / 35) % 2) == 0; fmTxt = L.rthAct
   elseif S.sFM == "!FS!" then fmInv = true end
-  drawFill(fmX, 3, fmW, 21, fmInv and KA or K1)
-  drawRect(fmX, 3, fmW, 21, KA)
-  tCenter(fmX + floor(fmW * 0.5), 6, fmTxt, SMLSIZE, fmInv and K0 or KW)
+  drawFill(fmX, U.pillY, fmW, U.pillH, fmInv and KA or K1)
+  drawRect(fmX, U.pillY, fmW, U.pillH, KA)
+  tCenter(fmX + floor(fmW * 0.5), U.topTxtY, fmTxt, fTop, fmInv and K0 or KW)
   if S.rthActive then S.addArea(fmX, 0, fmW, barH, S.cbRthPop) end
 end
 
 local function drawBottomTabs(S, isFull)
-  local W, H = S.W, S.H
-  local tabH, tabY = 32, H - 32
+  local W, H, U = S.W, S.H, S.U
+  local tabH = U.tabH
+  local tabY = H - tabH
   drawFill(0, tabY, W, tabH, K0)
   drawLine(0, tabY, W, tabY, SOLID, KBDR)
   if not isFull then
     drawFill(6, tabY + 4, W - 12, tabH - 8, KAD)
     drawRect(6, tabY + 4, W - 12, tabH - 8, KA)
-    tCenter(floor(W * 0.5), tabY + 9, L.fullHint, SMLSIZE, KA2)
+    tCenter(floor(W * 0.5), tabY + U.tabTxtY, L.fullHint, U.fTab, KA2)
     return
   end
   local tabW = floor(W / 3)
@@ -1460,49 +1711,57 @@ local function drawBottomTabs(S, isFull)
     local act = (S.page == i)
     if act then drawFill(tx + 2, tabY + 3, tw - 4, tabH - 6, KA)
     elseif i > 1 then drawLine(tx, tabY + 6, tx, H - 6, SOLID, K3) end
-    tCenter(tx + floor(tw * 0.5), tabY + 9, PAGE_LABELS[i], SMLSIZE, act and K0 or K5)
+    tCenter(tx + floor(tw * 0.5), tabY + U.tabTxtY, PAGE_LABELS[i], U.fTab, act and K0 or K5)
     S.addArea(tx, tabY, tw, tabH, S.cbPage[i])
   end
 end
 
 local function drawRthPopup(S, t)
   if not S.rthActive or t >= S.rthPopUntil then return end
-  local W, H, st = S.W, S.H, S.str
-  local pw, ph = 344, 146
-  local px, py = floor((W - pw) * 0.5), floor((H - ph) * 0.5) - 6
+  local W, H, st, U = S.W, S.H, S.str, S.U
+  local isHD = (U.id == "800")
+  local pw, ph = U.rthW, U.rthH
+  local px, py = floor((W - pw) * 0.5), floor((H - ph) * 0.5) - (isHD and 8 or 4)
+  local fS, fB = U.fSml, U.fBld
 
   drawFill(px - 4, py - 4, pw + 8, ph + 8, K0)
   drawFill(px, py, pw, ph, K1)
   drawRect(px, py, pw, ph, KA)
   drawRect(px + 1, py + 1, pw - 2, ph - 2, KA2)
 
-  drawFill(px + 2, py + 2, pw - 4, 36, KA)
-  drawHouse(px + 24, py + 13, K0)
-  tCenter(px + floor(pw * 0.5) + 8, py + 10, L.rthTitle, BOLD, K0)
-  tCenter(px + floor(pw * 0.5), py + 44, L.rthSub, SMLSIZE, KA2)
+  drawFill(px + 2, py + 2, pw - 4, U.rthTitleH, KA)
+  drawHouse(px + (isHD and 36 or 24), py + floor(U.rthTitleH * 0.5) - 5, K0)
+  tCenter(px + floor(pw * 0.5) + 8, py + floor((U.rthTitleH - (isHD and 30 or 16)) * 0.5), L.rthTitle, fB, K0)
+  tCenter(px + floor(pw * 0.5), py + U.rthSubY, L.rthSub, isHD and MIDSIZE or SMLSIZE, KA2)
 
-  local mY, mW = py + 64, floor((pw - 24) / 3)
-  local c1x, c2x, c3x = px + 8, px + 12 + mW, px + 16 + mW * 2
-  drawRect(c1x, mY, mW, 40, KBDR)
-  tCenter(c1x + floor(mW * 0.5), mY + 2, L.distHome, SMLSIZE, K5)
-  tCenter(c1x + floor(mW * 0.5), mY + 18, st.dist, BOLD, KW)
+  local padM = isHD and 14 or 8
+  local gapM = isHD and 8 or 4
+  local mY, mW, mH = py + U.rthMetY, floor((pw - padM * 2 - gapM * 2) / 3), U.rthMetH
+  local c1x, c2x, c3x = px + padM, px + padM + mW + gapM, px + padM + (mW + gapM) * 2
+  local vOff = isHD and 30 or 17
+  drawRect(c1x, mY, mW, mH, KBDR)
+  tCenter(c1x + floor(mW * 0.5), mY + (isHD and 5 or 2), L.distHome, fS, K5)
+  tCenter(c1x + floor(mW * 0.5), mY + vOff, st.dist, fB, KW)
 
-  drawRect(c2x, mY, mW, 40, KBDR)
-  tCenter(c2x + floor(mW * 0.5), mY + 2, L.rthAlt, SMLSIZE, K5)
-  tCenter(c2x + floor(mW * 0.5), mY + 18, st.alt .. st.altU, BOLD, KW)
+  drawRect(c2x, mY, mW, mH, KBDR)
+  tCenter(c2x + floor(mW * 0.5), mY + (isHD and 5 or 2), L.rthAlt, fS, K5)
+  tCenter(c2x + floor(mW * 0.5), mY + vOff, st.alt .. st.altU, fB, KW)
 
-  drawRect(c3x, mY, mW, 40, KBDR)
-  tCenter(c3x + floor(mW * 0.5), mY + 2, L.rthPack, SMLSIZE, K5)
-  tCenter(c3x + floor(mW * 0.5), mY + 18, st.vlt, BOLD, KW)
+  drawRect(c3x, mY, mW, mH, KBDR)
+  tCenter(c3x + floor(mW * 0.5), mY + (isHD and 5 or 2), L.rthPack, fS, K5)
+  tCenter(c3x + floor(mW * 0.5), mY + vOff, st.vlt, fB, KW)
 
   local rem = (S.rthPopUntil - t) / RTH_POP_T
   if rem < 0 then rem = 0 elseif rem > 1 then rem = 1 end
-  local barX, barY, barW = px + 10, py + ph - 26, pw - 128
-  drawRect(barX, barY + 6, barW, 8, KBDR)
+  local okW, okH = U.rthOkW, U.rthOkH
+  local barX, barY = px + padM, py + ph - U.rthBarBot
+  local barW = pw - okW - padM * 3
+  local barH = isHD and 12 or 8
+  drawRect(barX, barY + floor((okH - barH) * 0.5), barW, barH, KBDR)
   local fw = floor((barW - 2) * rem + 0.5)
-  if fw > 0 then drawFill(barX + 1, barY + 7, fw, 6, KA) end
+  if fw > 0 then drawFill(barX + 1, barY + floor((okH - barH) * 0.5) + 1, fw, barH - 2, KA) end
 
-  S.addBtn(px + pw - 110, barY - 2, 100, 24, L.rthOk, true, true, S.cbRthOk)
+  S.addBtn(px + pw - okW - padM, barY - 2, okW, okH, L.rthOk, true, true, S.cbRthOk)
 end
 
 local function drawCompactZone(S, t)
@@ -1548,7 +1807,8 @@ local function handleInput(S, event, touchState)
       elseif touchState.x and (touchState.startX or S.dragX0) then
         local dx = touchState.x - (touchState.startX or S.dragX0)
         local dy = (touchState.y or 0) - (touchState.startY or S.dragY0 or 0)
-        if abs(dx) >= 55 and abs(dx) > abs(dy) * 1.3 then
+        local swMin = floor(S.W * 0.115)
+        if abs(dx) >= swMin and abs(dx) > abs(dy) * 1.3 then
           if dx < 0 then nextPage(S) else prevPage(S) end
           S.swiped = true
         end
@@ -1588,7 +1848,8 @@ end
 local function update(S, opts)
   S.options = opts
   S.quadMode = (opts.QuadMode or 1) ~= 0
-  S.pitchDir = ((opts.PitchInv or 0) ~= 0) and -1 or 1
+  S.hasMag   = (opts.HasMag or 0) ~= 0
+  S.pitchDir = ((opts.PitchInv or 0) ~= 0) and 1 or -1
   S.rollDir  = ((opts.RollInv or 0) ~= 0) and 1 or -1
 end
 
@@ -1607,13 +1868,14 @@ local function refresh(S, event, touchState)
 
   S.W = isFull and (LCD_W or 480) or S.zone.w
   S.H = isFull and (LCD_H or 320) or S.zone.h
+  S.U = pickProfile(S.W, S.H)
   if isFull then handleInput(S, event, touchState) end
 
   drawFill(0, 0, S.W, S.H, K0)
   S.nAreas = 0
 
   drawTopBar(S, t)
-  local topY, bottomY = 28, S.H - 32
+  local topY, bottomY = S.U.topH, S.H - S.U.tabH
   if S.page == 1 then drawPreflt(S, topY, bottomY)
   elseif S.page == 2 then drawHorizon(S, topY, bottomY)
   else drawRecovr(S, topY, bottomY) end
